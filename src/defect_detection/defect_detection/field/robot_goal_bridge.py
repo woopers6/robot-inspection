@@ -48,7 +48,7 @@ class RobotGoalBridge(Node):
         super().__init__('infrastructure_robot_goal_bridge')
 
         self.declare_parameter('goal_topic', '/infrastructure/inspection_goal')
-        self.declare_parameter('waypoint_arrived_topic', '/digital_twin/waypoint_arrived')
+        self.declare_parameter('waypoint_arrived_topic', '/mission/waypoint_arrived')
         self.declare_parameter('status_topic', '/infrastructure/navigation_status')
         self.declare_parameter('backend', 'dry_run')
         self.declare_parameter('navigate_action', '/navigate_to_pose')
@@ -268,17 +268,17 @@ class RobotGoalBridge(Node):
     def spot_goal_coordinates(self, goal):
         """Express the goal as (x, y, heading) in Spot's command frame.
 
-        With camera-only localization there is no TF linking the camera's
-        world frame (depth_odom) to Spot's own frames, so the goal cannot be
-        transformed directly. Instead the goal is made body-relative with
-        the camera TF -- where the camera says the robot is -- and Spot's
+        Normally the mission world frame and the command frame are both
+        Spot's 'vision' frame, so the goal already speaks the right dialect
+        and goes straight through.
+
+        When they differ -- a world frame Spot has no TF to -- the goal
+        cannot be transformed directly. It is made body-relative with the
+        mission TF, where localization says the robot is, and Spot's
         transform snapshot, read once at command time, re-expresses that
         displacement in Spot's command frame. Spot's pose is never fed back
         into localization or the map; it is only the dialect the motion
         command must be spoken in.
-
-        If a direct TF to the command frame does exist (Spot localization
-        turned back on), it is preferred, matching the old behaviour.
         """
         if goal.header.frame_id == self.spot_command_frame:
             return (
@@ -528,7 +528,7 @@ class RobotGoalBridge(Node):
             if time.monotonic() - self.arrival_stable_since >= self.arrival_stable_sec:
                 self.cancel_arrival_timer()
                 self.finish_goal(
-                    'arrival verified by OAK/TF '
+                    'arrival verified by TF '
                     f'(distance={distance_error:.2f}m, yaw={yaw_error:.2f}rad)'
                 )
             return

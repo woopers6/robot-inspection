@@ -5,7 +5,7 @@ from geometry_msgs.msg import PoseStamped, TransformStamped
 import pytest
 import rclpy
 
-from defect_detection.digital_twin.robot_goal_bridge import (
+from defect_detection.field.robot_goal_bridge import (
     RobotGoalBridge,
     compose_body_goal_in_spot_frame,
     normalize_angle,

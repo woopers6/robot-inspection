@@ -1,330 +1,208 @@
 # Autonomous Infrastructure Inspection
 
-ROS 2 workspace for autonomous infrastructure inspection on Boston Dynamics
-Spot: the robot maps a site on its own with the depth camera, works out the
-best places to scan from the map it built, triggers a Trimble X7 scan at each,
-and returns to where it started.
-
-## The Pipeline
-
-```text
-Oak-D depth camera ─► occupancy map ─┬─► PHASE 1  frontier goals
-                                     │   (explore a bounded radius,
-                                     │    fastest-payoff frontier first)
-                                     │
-                                     └─► PHASE 2  scan-vantage goals
-                                         (rank free cells by openness ×
-                                          centrality, scan the best few)
-                                                       │
-                                                inspection goal
-                                                       │
-                                                       ▼
-                                             Spot SE2 walk command
-                                             (Spot's own onboard
-                                              obstacle avoidance runs)
-                                                       │
-                                                       ▼
-                                       arrival verified over TF
-                                                       │
-                                                       ▼ (phase 2 only)
-                                   app triggers an X7 scan; the robot
-                                   stands still until it finishes
-                                                       │
-                                                       ▼
-                                mission ends ─► walk back to the start
-                                             ─► wait for the E57 upload
-```
-
-Three properties define this design:
-
-**The Trimble never closes the loop.** The X7 is triggered by the app and
-writes its scans to its own SD card. Nothing it produces feeds localization,
-mapping, or planning during the mission. The operator uploads the E57 at the
-end, once the robot is home.
-
-**The depth camera builds the map — nothing else.** The Oak-D point cloud is
-fused into one accumulated occupancy grid; a cell is only unknown when the
-camera has never seen it, so the frontier planner explores real terrain instead
-of blind spots. (The simulator and demo feed a synthetic cloud through the same
-map source in place of a real camera.)
-
-**Explore first, then scan — no object detection.** Where the robot goes
-depends only on the shape of the map. Phase 1 sweeps a bounded radius, always
-choosing the frontier with the best payoff-per-metre so mapping is
-time-efficient. Phase 2 runs once the map is as complete as it will get: it
-scores every free cell the robot could stand on by *openness* (clearance and
-sightlines for the tripod) times *centrality* (closeness to the mapped
-structure) and takes the X7 scans at the best few well-separated cells.
-
-Run it:
+ROS 2 workspace for Boston Dynamics Spot: the robot maps a site with its
+built-in depth cameras, works out the best places to scan from the map it
+built, triggers a Trimble X7 scan at each, and walks back to where it started.
 
 ```bash
 cp config/field.env.example config/field.env   # set SPOT_IP + credentials
-./scripts/run_field.sh mission                 # real robot
-./scripts/run_field.sh mission --sim synthetic # same loop, no hardware
+./scripts/run_field.sh mission                 # the field pipeline
+./scripts/run_field.sh bench                   # reduced bringup, no mapping
 ```
 
-Motion stays disabled until `ROBOT_GOAL_BRIDGE=true` and
-`ROBOT_GOAL_BACKEND=spot_sdk` are set in `config/field.env`; before that the
-stack proposes goals without moving hardware.
+Motion stays off until `ROBOT_GOAL_BRIDGE=true` and
+`ROBOT_GOAL_BACKEND=spot_sdk` are set in `config/field.env`. Before that the
+stack proposes goals without moving anything. Setup for both machines is in
+**[docs/INSTALL.md](docs/INSTALL.md)**.
 
-## Hardware
+## How it works
 
-**Spot.** Spot is used for **motion only** — SE2 walk commands go over the
-Boston Dynamics SDK, and Spot's own onboard obstacle avoidance runs underneath
-every command. Spot's **leg/joint-encoder (kinematic) odometry is deliberately
-not used for localization at all** (`SPOT_LOCALIZATION=false`); the
-`spot_localization_bridge` that would read it stays off.
+```text
+Spot depth cameras ─► occupancy map ─┬─► PHASE 1  frontier goals
+                                     └─► PHASE 2  scan vantages
+                                                   │
+                                          Spot SE2 walk command
+                                          (Spot's own obstacle
+                                           avoidance runs under it)
+                                                   │
+                                          arrival verified over TF
+                                                   │
+                                          phase 2: trigger the X7,
+                                          stand still until it's done
+                                                   │
+                                          walk home, wait for the E57
+```
 
-**Localization is the depth camera.** The robot's world pose comes entirely
-from the Oak-D's **visual-inertial odometry** on `/oak/odom`, republished as
-the `depth_odom -> body` TF by `depth_localization_bridge`
-(`DEPTH_LOCALIZATION=true`, `ROBOT_WORLD_FRAME=depth_odom`). The occupancy map,
-the planner, the scan planner, and the walk-home all live in that camera frame.
-Your OAK launch must publish odometry on `/oak/odom` (on-device VIO or an
-RTAB-Map/VIO node) or the robot will not be localized.
+**The depth cameras build the map — nothing else.** All five of Spot's stereo
+pairs are pulled in one RPC per tick and fused into one accumulated occupancy
+grid. A cell is unknown only when no camera has ever seen it, so the frontier
+planner explores real terrain instead of blind spots.
 
-> The optional `robot_localization` EKF (`FUSED_LOCALIZATION=true`, with a
-> **navX IMU** via `navx_imu_bridge` and `config/ekf.yaml`) is **off** and
-> would fuse Spot's kinematic pose back in — enable it only if you deliberately
-> want Spot's odometry in the estimate again.
+**Explore first, then scan — no object detection.** Where the robot goes
+depends only on the shape of the map. Phase 1 sweeps a bounded radius, always
+taking the frontier with the best payoff-per-metre. Phase 2 runs once the map
+is as good as it will get, scoring free cells by *openness* × *centrality*.
 
-> **Autonomous motion with camera localization:** goals are computed in
-> `depth_odom`, but Spot only accepts move commands in its own frame. The
-> `spot_sdk` goal backend bridges this per command: the camera TF makes the
-> goal body-relative ("2 m ahead, 1 m left"), and Spot's transform snapshot —
-> read once, at command time — re-expresses that displacement in Spot's
-> command frame. Spot's pose is only the dialect the command is spoken in;
-> it never feeds the map, the pose estimate, or the arrival check (which
-> stays on the camera TF). Do first runs supervised all the same.
+**The Trimble never closes the loop.** The X7 writes to its own SD card and
+nothing it produces feeds localization, mapping, or planning. The operator
+uploads the E57 at the end, once the robot is home.
 
-**Depth camera (Oak-D Pro).** The only sensor that builds the map. Any depth
-camera works; the defaults match a Luxonis OAK running `depthai_ros`. It
-supplies the point cloud that fills in the occupancy grid. This workspace does
-not launch the camera driver — point `MAP_DEPTH_POINTS_TOPIC` at whatever your
-driver publishes. If the driver only publishes a depth image, run
-`depth_image_proc` to produce the point cloud.
+## The sensor, and what it costs
 
-**Trimble X7.** Not controlled directly. Trimble Perspective runs it from a
-Windows tablet or laptop, and the checked-in bridge app exposes an HTTP API so
-the Jetson can request a scan and learn when it finished.
+Spot's five stereo pairs are projector-assisted, 424×240, and useful from
+about **0.3 m to 4 m** — a 360° ring, but a short one. They drop out on flat,
+low-texture surfaces. Everything below follows from that.
 
-**Compute.** The Jetson runs ROS 2, perception, planning, and the Spot SDK
-clients. The Windows host runs Perspective and the bridge app.
+| Setting | Sized for | Default |
+|---|---|---|
+| `MAP_DEPTH_MAX_RANGE_M` | writing free space | 3.5 |
+| `EXPLORATION_RADIUS_M` | a sweep that finishes | 15.0 |
+| `EXPLORATION_MAX_GOAL_TRAVEL_M` | frontier goal cap, *on foot* | 8.0 |
+| `PLANNER_TRAVEL_DECAY_M` | staying greedy and nearby | 4.0 |
+| `SCAN_MAX_LEG_TRAVEL_M` | walk between scan stations | 8.0 |
+| `SCAN_LANDMARK_RANGE_M` | structure registration can key on | 3.5 |
+| `SCAN_OPENNESS_RADIUS_M` | mapped free space around a vantage | 1.5 |
 
-## Mission Lifecycle
+Two behaviours are not retuning but real design, and both exist because an
+open site is the hard case:
 
-`mission_manager` owns the mission and is what makes the run finite:
+- **Rays that saw nothing are published too**, tagged `ray=1`, and the map
+  integrator clears along them. Over open ground almost every pixel returns
+  nothing, so without this no cell is ever marked free — and no free cells
+  means no frontiers and nowhere to scan from. Each ray is cut where it leaves
+  the mapped height band, so an upward one cannot erase what it flew over.
+- **The obstacle band is measured from the ground**, not the body
+  (`SPOT_DEPTH_MIN_HEIGHT_M` 6 cm), so a kerb or a pallet is an obstacle. Its
+  floor rises with range (`SPOT_DEPTH_GROUND_SLOPE_TOLERANCE`, 6 cm/m) so a
+  downslope is not read as a ring of walls. The trade: at 3 m a 15 cm kerb and
+  a 3° downslope are the same height, so **low objects resolve as the robot
+  closes on them.**
+
+Frontiers are scored by the walk through observed free space, not a straight
+line (`EXPLORATION_USE_TRAVEL_DISTANCE`). At 4 m the map is a narrow tube along
+wherever the robot has walked, and a straight line to a distant frontier
+crosses ground nothing has seen.
+
+## Localization
+
+Spot's **`vision` frame** — its own *visual* odometry, drift-corrected and
+gravity-aligned (`SPOT_LOCALIZATION=true`, `ROBOT_WORLD_FRAME=vision`).
+`spot_localization_bridge` publishes it as the `vision -> body` TF, and the
+map, both planners and the walk home all live in that frame.
+
+Spot's leg/joint-encoder **`odom` frame is deliberately never used** — not for
+the map, not for the pose, not for the walk home. An optional
+`robot_localization` EKF (`FUSED_LOCALIZATION=true`) blends the vision pose
+with a navX IMU's heading; it is off by default.
+
+Depth images need only a login — **no lease, no E-Stop, no motor power.**
+
+## Mission lifecycle
 
 | State | What happens |
 |---|---|
-| `EXPLORING` | The frontier planner picks goals; every arrival is recorded as a breadcrumb. |
-| `SCANNING` | Exploration is gated off; the scan planner drives to its chosen vantages, parks in SCAN at each, and waits for the operator to release it to the next. |
-| `RETURNING` | The recorded stations are replayed in reverse, ending at the start pose. |
-| `AWAITING_UPLOAD` | The robot is home. The mission stays open until the E57 is filed. |
-| `COMPLETE` | Mission summary written. |
+| `EXPLORING` | The frontier planner picks goals; every arrival is a breadcrumb. |
+| `SCANNING` | Exploration is gated off; the scan planner drives to each vantage and waits for the operator to release it. |
+| `RETURNING` | Breadcrumbs replayed in reverse, ending at the start pose. |
+| `AWAITING_UPLOAD` | Home. The mission stays open until the E57 is filed. |
+| `COMPLETE` | Summary written to `MISSION_SUMMARY_PATH`. |
 
-Exploration ends on whichever comes first: no frontier left inside the
-exploration radius, the station limit, the excursion limit
-(`MISSION_MAX_EXCURSION_M`, default 40 m), a duration cap, or an operator
-command on `/mission/return_home`. The mission then enters `SCANNING`; when the
-scan planner reports done on `/mission/scanning_complete`, the robot walks home.
-The scan phase is operator-paced, so by default the mission waits as long as the
-operator needs (`MISSION_SCANNING_TIMEOUT_SEC=0`). A mission summary — start
-pose, every station, timings — is written to `MISSION_SUMMARY_PATH`.
+Exploration ends on whichever comes first: no frontier left inside
+`EXPLORATION_RADIUS_M`, the station limit, the excursion limit
+(`MISSION_MAX_EXCURSION_M`, 20 m), a duration cap, or `/mission/return_home`.
+The scan phase is operator-paced and waits indefinitely by default.
 
-The frontier planner, the scan planner, and the mission manager all publish to
-`/infrastructure/inspection_goal`. `/mission/allow_exploration` (frontier
-planner) and `/mission/start_scanning` (scan planner) guarantee only one of
-them is driving at a time.
+## Scan planning
 
-## Scan Planning
+Stations are chosen as a **chain**, not as the top few cells on the map,
+because the clouds have to register to each other in Perspective afterwards.
+Each must clear two gates against the previous station (and the first against
+the start pose, where the reference scan is taken):
 
-Once exploration ends, `scan_planner` scores every free cell on the finished
-map by *openness* (the free-space fraction within `SCAN_OPENNESS_RADIUS_M`,
-i.e. clearance and broad sightlines for the tripod) times *centrality*
-(closeness to the mapped structure's centroid, with `SCAN_CENTRALITY_SCALE_M`
-falloff). It picks the best `SCAN_MAX_STATIONS` cells that are at least
-`SCAN_MIN_SEPARATION_M` apart, so the scans cover different parts of the site,
-then drives to each, parks in SCAN, and triggers the X7. No object detection is
-involved.
+- **A short walk** — `SCAN_MAX_LEG_TRAVEL_M`, measured through free space on
+  the map, so a vantage behind a wall counts as the detour it is.
+- **Shared landmarks** — the planner raycasts the map from each candidate to
+  work out what the scanner would see, and requires at least
+  `SCAN_MIN_SHARED_VIEW_FRACTION` (30%) in common with the previous station,
+  over structure with enough extent, width and spread of bearing to constrain
+  the fit. The spread figure is what rejects a single flat wall: plenty of
+  shared points, but the merge can slide along it.
 
-At each vantage the robot holds position in SCAN and **waits for a human** to
-release it to the next scan location — it does not advance on a filesystem
-export or a timer. The operator presses **"Next scan location"** in the Windows
-console (`tools/trimble_perspective_bridge/windows_app.py`, tk button or the
-browser dashboard); that is delivered over ROS on `/digital_twin/scan_complete`,
-which advances the scan planner to the next vantage. The wait is unbounded by
-default (`SCAN_WAIT_TIMEOUT_SEC=0`, `TRIMBLE_SCAN_TIMEOUT_SEC=0`); set either
-above zero to add a safety auto-release. To restore the old hands-off behaviour
-where a finished Perspective export releases the robot on its own, enable
-*"Release robot automatically when a new export appears"* in the console
-settings (`advance_on_file_export`).
+If nothing at `SCAN_MIN_SEPARATION_M` shares enough, the spacing relaxes
+towards `SCAN_MIN_SEPARATION_FLOOR_M` before the chain is abandoned. When it
+still fails, the chain just ends and `/infrastructure/planner_status` says what
+the best rejected vantage managed, so the thresholds can be calibrated against
+the real site.
 
-## Simulation
+These are geometric heuristics on a 2D map, not a promise that Perspective
+will register the pair. `SCAN_MIN_SHARED_VIEW_FRACTION` is the first knob to
+touch. **On an open site the chain will often stop after one station** — the
+gate keys on structure the map saw within 3.5 m while the X7 sees far past
+that, and loosening it buys scans Perspective cannot merge.
 
-```bash
-./scripts/run_field.sh mission --sim synthetic  # pure Python, no GPU
-./scripts/run_field.sh mission --sim gazebo     # needs ros-jazzy-ros-gz
-```
+At each vantage the robot holds position and **waits for a human** to press
+*"Next scan location"* in the Windows console. It does not advance on a file
+export or a timer unless you set `SCAN_WAIT_TIMEOUT_SEC` above zero.
 
-Both modes run the real production nodes and share one world definition
-(`defect_detection/simulation/world_constants.py`): a concrete wall, two
-pillars, and a ground plane. The Gazebo world SDF and the synthetic cloud are
-generated from it, so they cannot drift apart.
+## Topics
 
-In sim the simulated world cloud feeds the map's cloud source in place of a
-depth camera, the robot explores it, and the scan planner then picks vantages
-and scans. The simulated X7 writes a LAS file and — exactly as in the field —
-nothing reads it back; it only stands in for the scanner's SD card. Sim state
-lives under `/tmp/synthetic_demo` and is wiped on each start.
+| Topic | What |
+|---|---|
+| `/depth/points` | the fused cloud from Spot's five cameras — the only sensor input |
+| `/mapping/occupancy` | the accumulated occupancy grid both planners read |
+| `/infrastructure/inspection_goal` | where the robot is being sent, whoever sent it |
+| `/infrastructure/planner_status` | why — including which gate stopped a scan chain |
+| `/mission/state` | `EXPLORING` → `SCANNING` → `RETURNING` → `AWAITING_UPLOAD` → `COMPLETE` |
+| `/mission/scan_required`, `/mission/scan_complete` | the X7 handshake with the Windows console |
+| `/mission/waypoint_arrived` | arrival, verified against TF |
+| `/spot/odom`, `/navx/imu` | the hardware bridges |
 
-## Demo Mode
+Three nodes publish `/infrastructure/inspection_goal`;
+`/mission/allow_exploration` and `/mission/start_scanning` guarantee only one
+of them is driving at a time.
 
-```bash
-./scripts/run_field.sh demo
-```
+## Checking it works
 
-The real robot, the real localization, the real Trimble X7 — an invented site.
-`virtual_site_node` loads a predefined 3D point cloud, anchors it at the
-robot's pose when the demo launched, and plays it back as if a sensor were
-sweeping it: range-limited and occluded from the robot's live TF pose, so the
-occupancy map fills in as the robot walks and the frontier planner still has
-somewhere to go. Once exploration ends, the scan planner picks vantages on the
-built map and triggers a real X7 scan at each.
+- **Extrinsics.** Every point is tagged with the camera that saw it. Colour
+  `/depth/points` by `intensity` in RViz and look straight down: five
+  contiguous wedges forming a ring is correct. A vertically mirrored map means
+  a sign error on the optical `+y` — easy to miss, since the ground still
+  looks like a plane.
+- **Scale.** Flat-floor points should sit within a couple of centimetres of
+  the ground plane across the whole band. Spot's depth scale is **999**
+  counts/m, not 1000.
+- **Density.** `SPOT_DEPTH_DECIMATE=1` gives the full ~100–500k-point capture
+  for a tape-measure check; the default 2 is what the map wants.
 
-Everything downstream is the field pipeline unmodified — same occupancy map,
-frontier planner, scan planner, mission manager, goal bridge, and walk home.
-Only the depth camera is absent.
+## Windows console
 
-The site is a YAML file (`src/defect_detection/config/demo_site.yaml`) whose
-coordinates are metres relative to the robot at launch: `+x` ahead, `+y` left.
-It describes walls, boxes, cylinders, and ground patches that get sampled into
-a cloud. Point `cloud_path:` at a `.las`/`.laz`/`.pcd`/`.ply` instead to demo
-against a real captured scan. Set `DEMO_SITE_PATH` in `config/field.env` to use
-your own; the rest of the `DEMO_*` settings there control sensor range,
-anchoring, the exploration radius, and the excursion leash.
+Trimble Perspective only runs on Windows, which is why there are two machines.
+**Spot is the link between them** — the Jetson is wired to its payload port,
+the laptop joins Spot's own Wi-Fi, and there is no field router. The laptop
+needs a second radio (a USB dongle) because its built-in one stays on the X7's
+access point for Perspective. See [docs/INSTALL.md](docs/INSTALL.md) Part 3.
 
-> **Safety.** The occupancy map contains a site that is not there, and nothing
-> in the stack knows about anything that is. Run it in a large open area —
-> empty for the site's footprint plus `DEMO_MAX_EXCURSION_M` — with a spotter
-> on the e-stop. Spot's own onboard obstacle avoidance still runs underneath
-> the SE2 commands, but it is the only thing that does. Motion stays disabled
-> until `ROBOT_GOAL_BRIDGE=true`, as in the field.
-
-## Depth-Camera RGBD SLAM (OAK-only)
-
-```bash
-sudo apt install ros-jazzy-rtabmap-ros
-./scripts/run_field.sh slam        # or the launch file directly, below
-```
-
-The field and demo pipelines never localize *against* their map: the depth
-camera's `/oak/odom` is relayed straight to TF (`depth_localization_bridge`)
-and the occupancy grid (`pointcloud_to_occupancy`) is only *drawn from* that
-pose — open-loop dead reckoning that drifts, with `map` owned by Spot's
-vision frame. This mode is the opposite: the **OAK camera is the sole
-localization and mapping authority**. [RTAB-Map](http://introlab.github.io/rtabmap/)
-takes the RGBD stream plus `/oak/odom`, runs loop closure, and owns the whole
-transform chain, publishing its own internal map that corrects the pose:
-
-```text
-map --(rtabmap, loop-closure corrected)--> odom
-    --(depth_localization_bridge from /oak/odom)--> base_link
-    --(static extrinsics)--> oak_rgb_camera_optical_frame
-```
-
-Outputs are `/rtabmap/grid_map` (2D `OccupancyGrid`), `/rtabmap/cloud_map`
-(3D `PointCloud2`), and the loop-closure-corrected pose. The map starts empty
-at the origin on every run (`--delete_db_on_start`); clear `SLAM_RTABMAP_ARGS`
-to keep `~/.ros/rtabmap.db` and relocalize into a previously built map instead.
-
-Launch it directly to set the camera mount pose (`base_link ->` optical frame),
-which you **must** provide for your rig — the identity default produces a
-geometrically wrong map:
-
-```bash
-ros2 launch defect_detection rgbd_slam.launch.xml \
-  cam_x:=0.20 cam_z:=0.15 cam_roll:=-1.5708 cam_yaw:=-1.5708 \
-  rtabmap_viz:=true
-```
-
-The same values are available to `run_field.sh slam` as `SLAM_CAM_X`,
-`SLAM_CAM_ROLL`, … environment variables.
-
-**OAK stream requirements.** RTAB-Map reconstructs from the RGB camera model,
-so the depth image must be registered/aligned to the RGB camera
-(`setDepthAlign(RGB)` in the DepthAI pipeline), depth and RGB must share one
-resolution, RGB must be `rgb8`/`bgr8`, and `/oak/rgb/camera_info` must match
-that resolution. Misaligned depth is the most common cause of a warped map.
-
-This mode runs no Spot, no Trimble, and no YOLO, so it needs neither
-`config/field.env` nor the Boston Dynamics SDK — only `ros-jazzy-rtabmap-ros`
-and a depth camera driver publishing the `/oak/*` topics.
-
-## Perspective Control Host
-
-```text
-Windows tablet or laptop
-  -> Trimble Perspective controls the X7
-  -> bridge app: Start/Stop, scan trigger, scan-finished, E57 upload
-  -> Jetson runs ROS 2, the depth camera, mapping, planning, and the digital twin
-```
-
-Install Python 3.12 for Windows, then:
+Install Python 3.12, then:
 
 ```text
 tools\trimble_perspective_bridge\Install Windows Dependencies.bat
 py tools\trimble_perspective_bridge\windows_app.py
 ```
 
-`Start Mission` SSHes into the Jetson, builds the workspace, and launches the
-stack. `Next scan location` releases the robot from SCAN so it drives to the
-next vantage — this is how the operator paces the scan phase. `Upload E57 +
-Finish` files the scanner's E57 into `mission_output_dir` and closes the mission
-on the robot.
+`Start Mission` SSHes into the Jetson and launches the stack. `Next scan
+location` releases the robot from SCAN. `Upload E57 + Finish` files the
+scanner's export and closes the mission.
 
-Scan file transfer to the Jetson is **off** by default (`auto_transfer`), since
-no scan feeds the live loop any more. Turn it on only to debug the legacy
-ingest path.
-
-## Requirements
-
-Full setup for both machines — Jetson and the Windows scanner host — is in
-**[docs/INSTALL.md](docs/INSTALL.md)**.
-
-- ROS 2 Jazzy, Python 3.12
-- OpenCV and `cv_bridge`
-- NumPy (the frontier and scan planners are vectorized over the occupancy grid)
-- A depth camera driver publishing a point cloud (and `camera_info`)
-- `bosdyn-client` for Spot state and motion commands
-- `robot_localization` and `pyserial`, only for the optional fused localization
-- `laspy` / `lazrs` only for the legacy LAS ingest path and the simulator
+## Build and test
 
 ```bash
 python3 -m pip install --user --break-system-packages -r requirements-field.txt
 cd ~/ros2_ws && source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install && source install/setup.bash
+colcon test --packages-select defect_detection && colcon test-result --verbose
 ```
 
-## Legacy Paths
+## License
 
-These are kept in the repo but default **off** and are wired to nothing in the
-mission loop. They belong to the earlier design in which Trimble scans built
-the map:
-
-- `trimble_scan_watcher` — ingested LAS/LAZ from a watched folder
-- `frame_anchor_node` — anchored the twin's `map` frame to the robot world
-  frame. Unnecessary now: the map is built directly in Spot's world frame.
-- `tools/coverage_mission/` — a standalone non-ROS mission controller that
-  still implements the old X7-closes-the-loop design
-- `depth_localization_bridge` — depth-camera VIO as the localization source
-- `image_publisher` — USB webcam source, for bench work without a depth camera
-
-## Tests
-
-```bash
-source /opt/ros/jazzy/setup.bash
-colcon test --packages-select defect_detection pointcloud_bridge
-colcon test-result --verbose
-```
+Copyright (c) 2026 Texas Department of Transportation (TxDOT). Licensed under
+the Apache License, Version 2.0 — see [LICENSE](LICENSE).

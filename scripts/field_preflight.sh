@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:-transport}"
+# Everything the mission needs is behind one link to Spot: the depth images
+# that build the map, the vision-frame pose that localizes it, and the motion
+# commands. Check that before the robot is standing in a field.
+
+MODE="${1:-mission}"
 WORKSPACE_ROOT="$(
   cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd
 )"
@@ -16,165 +20,61 @@ fi
 
 failures=0
 
-check_value() {
-  local name="$1"
-  if [[ -z "${!name:-}" ]]; then
-    printf 'FAIL: %s is not set\n' "${name}"
-    failures=$((failures + 1))
-  else
-    printf 'OK:   %s is set\n' "${name}"
-  fi
+fail() {
+  printf 'FAIL: %s\n' "$1"
+  failures=$((failures + 1))
 }
 
-check_file() {
-  local label="$1"
-  local path="$2"
-  if [[ -f "${path}" ]]; then
-    printf 'OK:   %s: %s\n' "${label}" "${path}"
-  else
-    printf 'FAIL: %s not found: %s\n' "${label}" "${path}"
-    failures=$((failures + 1))
-  fi
-}
-
-# SLAM mode is self-contained: the OAK depth camera plus RTAB-Map, with no
-# Spot and no Trimble. Check only what that path needs, then stop before the
-# Spot/Trimble/webcam checks that do not apply.
-if [[ "${MODE}" == "slam" ]]; then
-  if ros2 pkg prefix rtabmap_slam >/dev/null 2>&1; then
-    printf 'OK:   rtabmap_slam is installed\n'
-  else
-    printf 'FAIL: rtabmap_slam not found; install ros-jazzy-rtabmap-ros\n'
-    failures=$((failures + 1))
-  fi
-  if python3 -c 'import rclpy' >/dev/null 2>&1; then
-    printf 'OK:   ROS Python (rclpy) import\n'
-  else
-    printf 'FAIL: rclpy is unavailable\n'
-    failures=$((failures + 1))
-  fi
-  # The OAK driver may still be starting, so a missing topic is a warning,
-  # not a failure: the operator can launch the driver and SLAM in any order.
-  for topic in "${RGB_TOPIC:-/oak/rgb/image}" \
-               "${DEPTH_TOPIC:-/oak/rgb/depth}" \
-               "${DEPTH_CAMERA_INFO_TOPIC:-/oak/rgb/camera_info}" \
-               "${DEPTH_ODOM_TOPIC:-/oak/odom}"; do
-    if ros2 topic list 2>/dev/null | grep -qx "${topic}"; then
-      printf 'OK:   OAK topic advertised: %s\n' "${topic}"
-    else
-      printf 'WARN: OAK topic not yet advertised: %s\n' "${topic}"
-    fi
-  done
-  if ((failures > 0)); then
-    printf '\nPreflight failed with %d problem(s).\n' "${failures}"
-    exit 1
-  fi
-  printf '\nPreflight passed for slam mode.\n'
-  exit 0
-fi
-
-# Mission mode expects a depth camera driver publishing over ROS rather
-# than a local V4L webcam, so the /dev/video check does not apply. Demo
-# mode runs no camera at all.
-if [[ "${MODE}" != "mission" && "${MODE}" != "demo" ]]; then
-  camera_index="${CAMERA_INDEX:-0}"
-  if [[ -e "/dev/video${camera_index}" ]]; then
-    printf 'OK:   webcam device: /dev/video%s\n' "${camera_index}"
-  else
-    printf 'FAIL: webcam device missing: /dev/video%s\n' "${camera_index}"
-    failures=$((failures + 1))
-  fi
-fi
-
-if python3 -c 'import rclpy, laspy, lazrs' >/dev/null 2>&1; then
-  printf 'OK:   ROS Python and LAS/LAZ imports\n'
+if python3 -c 'import rclpy' >/dev/null 2>&1; then
+  printf 'OK:   ROS Python (rclpy) import\n'
 else
-  printf 'FAIL: ROS Python or LAS/LAZ import is unavailable\n'
-  failures=$((failures + 1))
+  fail 'rclpy is unavailable; source /opt/ros/jazzy/setup.bash'
 fi
 
-trimble_scan_directory="${TRIMBLE_SCAN_DIRECTORY:-/tmp/trimble_scans}"
-if [[ -d "${trimble_scan_directory}" ]]; then
-  printf 'OK:   Trimble scan directory: %s\n' "${trimble_scan_directory}"
+if python3 -c 'import bosdyn.client' >/dev/null 2>&1; then
+  printf 'OK:   Boston Dynamics SDK (bosdyn-client) import\n'
 else
-  printf 'FAIL: Trimble scan directory missing: %s\n' "${trimble_scan_directory}"
-  failures=$((failures + 1))
+  fail 'bosdyn-client is unavailable; install requirements-field.txt'
 fi
 
-needs_spot_sdk=false
-# Demo mode invents the site but drives the real robot, so it needs the
-# SDK exactly as the field mission does.
-if [[ "${MODE}" == "mission" || "${MODE}" == "demo" ]]; then
-  needs_spot_sdk=true
-fi
-if [[ "${ROBOT_GOAL_BACKEND:-}" == "spot_sdk" ||
-      "${SPOT_LOCALIZATION:-false}" == "true" ]]; then
-  needs_spot_sdk=true
-fi
-
-if [[ "${needs_spot_sdk}" == "true" ]]; then
-  if python3 -c 'import bosdyn.client' >/dev/null 2>&1; then
-    printf 'OK:   Boston Dynamics SDK (bosdyn-client) import\n'
+if [[ -z "${SPOT_IP:-}" ]]; then
+  fail "SPOT_IP is not set in ${CONFIG_FILE}"
+elif command -v ping >/dev/null 2>&1; then
+  if ping -c 1 -W 2 "${SPOT_IP}" >/dev/null 2>&1; then
+    printf 'OK:   Spot is reachable at %s\n' "${SPOT_IP}"
   else
-    printf 'FAIL: bosdyn-client is unavailable; install requirements-field.txt\n'
-    failures=$((failures + 1))
-  fi
-  check_value SPOT_IP
-fi
-
-# The depth camera builds the occupancy map. Confirm Spot is reachable so
-# localization and motion come up when the mission starts.
-if [[ "${MODE}" == "mission" ]]; then
-  if [[ -n "${SPOT_IP:-}" ]] && command -v ping >/dev/null 2>&1; then
-    if ping -c 1 -W 2 "${SPOT_IP}" >/dev/null 2>&1; then
-      printf 'OK:   Spot is reachable at %s\n' "${SPOT_IP}"
-    else
-      printf 'FAIL: Spot did not answer at %s\n' "${SPOT_IP}"
-      failures=$((failures + 1))
-    fi
+    fail "Spot did not answer at ${SPOT_IP}"
   fi
 fi
 
-# Demo mode: no model and no sensors to check, but the virtual site has
-# to parse before the robot is standing in a field waiting for it.
-if [[ "${MODE}" == "demo" ]]; then
-  demo_site_path="${DEMO_SITE_PATH:-}"
-  if [[ -z "${demo_site_path}" ]]; then
-    demo_site_path="$(
-      ros2 pkg prefix defect_detection 2>/dev/null
-    )/share/defect_detection/config/demo_site.yaml"
-  fi
-  check_file 'virtual site' "${demo_site_path}"
-  if [[ -f "${demo_site_path}" ]]; then
-    if site_summary=$(python3 - "${demo_site_path}" <<'PY'
-import sys
+# Either a login or payload credentials will do, but one of them is needed.
+if [[ -n "${SPOT_USERNAME:-}" && -n "${SPOT_PASSWORD:-}" ]]; then
+  printf 'OK:   Spot user credentials are set\n'
+elif [[ -n "${SPOT_PAYLOAD_GUID:-}" && -n "${SPOT_PAYLOAD_SECRET:-}" ]]; then
+  printf 'OK:   Spot payload credentials are set\n'
+  printf '      (the payload must also be authorized in Spot admin, or\n'
+  printf '       these fail silently)\n'
+else
+  fail 'no Spot credentials: set SPOT_USERNAME/SPOT_PASSWORD or SPOT_PAYLOAD_GUID/SECRET'
+fi
 
-from defect_detection.simulation.virtual_site import load_site
+if [[ "${TRIMBLE_WINDOWS_BRIDGE:-false}" == "true" ]]; then
+  url="${TRIMBLE_WINDOWS_URL:-}"
+  if [[ -z "${url}" ]]; then
+    fail 'TRIMBLE_WINDOWS_BRIDGE is on but TRIMBLE_WINDOWS_URL is not set'
+  elif command -v curl >/dev/null 2>&1 \
+      && curl -fsS --max-time 3 "${url}/status" >/dev/null 2>&1; then
+    printf 'OK:   Trimble Windows console answered at %s\n' "${url}"
+  else
+    printf 'WARN: no answer from the Trimble console at %s\n' "${url}"
+    printf '      (start the bridge app on the laptop; the robot still maps\n'
+    printf '       and walks without it, it just cannot trigger a scan)\n'
+  fi
+fi
 
-site = load_site(sys.argv[1])
-if not len(site.points):
-    raise SystemExit(1)
-print(
-    f'"{site.name}": {len(site.points)} points, '
-    f'{len(site.defects)} planted defects'
-)
-PY
-    )
-    then
-      printf 'OK:   virtual site %s\n' "${site_summary}"
-    else
-      printf 'FAIL: virtual site failed to load\n'
-      failures=$((failures + 1))
-    fi
-  fi
-  if [[ -n "${SPOT_IP:-}" ]] && command -v ping >/dev/null 2>&1; then
-    if ping -c 1 -W 2 "${SPOT_IP}" >/dev/null 2>&1; then
-      printf 'OK:   Spot is reachable at %s\n' "${SPOT_IP}"
-    else
-      printf 'FAIL: Spot did not answer at %s\n' "${SPOT_IP}"
-      failures=$((failures + 1))
-    fi
-  fi
+if [[ "${ROBOT_GOAL_BRIDGE:-false}" == "true" ]]; then
+  printf 'WARN: motion is ENABLED (ROBOT_GOAL_BRIDGE=true). Keep the e-stop\n'
+  printf '      in hand and a spotter on the robot.\n'
 fi
 
 if ((failures > 0)); then

@@ -51,7 +51,7 @@ class MissionManager(Node):
         self.declare_parameter('goal_topic', '/infrastructure/inspection_goal')
         self.declare_parameter(
             'waypoint_arrived_topic',
-            '/digital_twin/waypoint_arrived',
+            '/mission/waypoint_arrived',
         )
         self.declare_parameter(
             'planner_status_topic',

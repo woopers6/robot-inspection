@@ -11,6 +11,11 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from defect_detection.field.grid_utils import (
+    lookup_travel_distances,
+    travel_distance_field,
+)
+
 
 UNKNOWN = -1
 FREE = 0
@@ -84,7 +89,7 @@ def cluster_cells(mask):
 
 
 class InfrastructurePlanner(Node):
-    """Time-efficient frontier explorer for the Oak-D occupancy map.
+    """Time-efficient frontier explorer for the depth occupancy map.
 
     The map is built from the depth camera alone. Each planning tick the
     planner finds the frontier - free cells that border unexplored space -
@@ -102,7 +107,7 @@ class InfrastructurePlanner(Node):
         super().__init__('infrastructure_inspection_planner')
 
         self.declare_parameter('enabled', True)
-        self.declare_parameter('map_topic', '/digital_twin/map')
+        self.declare_parameter('map_topic', '/mapping/occupancy')
         self.declare_parameter('goal_topic', '/infrastructure/inspection_goal')
         self.declare_parameter('status_topic', '/infrastructure/planner_status')
         self.declare_parameter('target_frame', 'map')
@@ -123,6 +128,21 @@ class InfrastructurePlanner(Node):
         # travel_decay_m). A larger decay tolerates longer drives for a big
         # payoff; a smaller one keeps the robot greedy and nearby (faster).
         self.declare_parameter('travel_decay_m', 8.0)
+        # Measure the distance to a frontier as a walk through *observed*
+        # free space rather than as a straight line, and refuse frontiers
+        # further than max_goal_travel_m away (0 disables the cap).
+        #
+        # With a long-range sensor a straight line is a fair estimate: by the
+        # time a frontier is visible, so is most of the ground leading to it.
+        # With a short-range sensor it is not - the map is a narrow tube along
+        # wherever the robot has already walked, and a straight line to a
+        # frontier 15 m away cuts through unmapped space that may be a wall, a
+        # drop, or the far side of the building. Scoring on the real walk
+        # keeps the robot expanding the edge of what it knows instead of
+        # committing to goals it cannot reach.
+        self.declare_parameter('use_travel_distance', False)
+        self.declare_parameter('max_goal_travel_m', 0.0)
+        self.declare_parameter('travel_grid_resolution_m', 0.25)
         # The mission manager pauses exploration (scan phase, walking home)
         # by publishing False here.
         self.declare_parameter(
@@ -166,12 +186,30 @@ class InfrastructurePlanner(Node):
         self.travel_decay = self.get_parameter(
             'travel_decay_m'
         ).get_parameter_value().double_value
+        self.use_travel_distance = self.get_parameter(
+            'use_travel_distance'
+        ).get_parameter_value().bool_value
+        self.max_goal_travel = self.get_parameter(
+            'max_goal_travel_m'
+        ).get_parameter_value().double_value
+        self.travel_grid_resolution = self.get_parameter(
+            'travel_grid_resolution_m'
+        ).get_parameter_value().double_value
         allow_exploration_topic = self.get_parameter(
             'allow_exploration_topic'
         ).get_parameter_value().string_value
 
         if self.travel_decay <= 0.0:
             raise ValueError('travel_decay_m must be greater than zero')
+        if self.travel_grid_resolution <= 0.0:
+            raise ValueError(
+                'travel_grid_resolution_m must be greater than zero'
+            )
+        if self.max_goal_travel > 0.0 and not self.use_travel_distance:
+            raise ValueError(
+                'max_goal_travel_m needs use_travel_distance=true: a straight '
+                'line is not a travel distance to cap'
+            )
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -241,7 +279,7 @@ class InfrastructurePlanner(Node):
             )
 
         if self.latest_map is None:
-            self.publish_status('waiting for digital twin occupancy map')
+            self.publish_status('waiting for the occupancy map')
             return
         frontier = self.select_frontier(self.latest_map, robot[0], robot[1])
         if frontier is None:
@@ -271,7 +309,11 @@ class InfrastructurePlanner(Node):
 
         Best = highest cost/utility score across every frontier cluster
         inside the exploration radius, where a big, nearby frontier wins.
-        Returns None when nothing worth visiting remains.
+        "Nearby" is a straight line by default, or a walk through observed
+        free space when use_travel_distance is on - which is what a
+        short-range sensor needs, since most of the map is then unknown and
+        a straight line will happily cross it. Returns None when nothing
+        worth visiting remains.
         """
         width = grid.info.width
         height = grid.info.height
@@ -286,9 +328,44 @@ class InfrastructurePlanner(Node):
         if not frontier.any():
             return None
 
+        distances = None
+        factor = 1
+        if self.use_travel_distance:
+            robot_cell = (
+                math.floor((robot_y - origin_y) / resolution),
+                math.floor((robot_x - origin_x) / resolution),
+            )
+            if 0 <= robot_cell[0] < height and 0 <= robot_cell[1] < width:
+                # Frontier cells sit on free space next to unknown space, so
+                # the walk has to be allowed to end on one: search over free
+                # cells, bounded by whichever is the real limit.
+                if self.max_goal_travel > 0.0:
+                    horizon = self.max_goal_travel
+                elif self.exploration_radius > 0.0:
+                    # Uncapped, but a frontier outside the radius is dropped
+                    # anyway, so there is no point searching past the far
+                    # side of that disc.
+                    horizon = self.exploration_radius * 2.0
+                else:
+                    horizon = math.inf
+                distances, factor = travel_distance_field(
+                    data == FREE,
+                    robot_cell,
+                    resolution,
+                    horizon,
+                    self.travel_grid_resolution,
+                )
+            if distances is None:
+                self.publish_status(
+                    'no observed free space around the robot to measure travel '
+                    'distance through; falling back to straight-line frontier '
+                    'scoring this tick'
+                )
+
         home_x, home_y = self.home if self.home is not None else (robot_x, robot_y)
         best = None
         best_score = -math.inf
+        unreachable = 0
         for cluster in cluster_cells(frontier):
             if len(cluster) < self.min_frontier_cluster_cells:
                 continue
@@ -300,22 +377,59 @@ class InfrastructurePlanner(Node):
                 from_home = math.hypot(world_x - home_x, world_y - home_y)
                 if from_home > self.exploration_radius:
                     continue
-            distance = math.hypot(world_x - robot_x, world_y - robot_y)
+            if distances is None:
+                # Aim at the cluster cell nearest its own centroid so the goal
+                # lands on real free space, not an interpolated point.
+                nearest = min(
+                    cluster,
+                    key=lambda cell: (cell[0] - cx) ** 2 + (cell[1] - cy) ** 2,
+                )
+                distance = math.hypot(world_x - robot_x, world_y - robot_y)
+            else:
+                # Aim at the *closest reachable* cell of the cluster instead.
+                # A short-range sensor leaves one big frontier ring around
+                # everywhere the robot has been, and judging that whole ring
+                # by the cell nearest its centroid would put the goal on the
+                # far side of it - and let one distance cap reject the entire
+                # frontier while most of it was a few steps away.
+                cells = np.asarray(cluster, dtype=np.int64)
+                cluster_distances = lookup_travel_distances(
+                    distances, cells[:, 1], cells[:, 0], factor
+                )
+                if not np.isfinite(cluster_distances).any():
+                    unreachable += 1
+                    continue
+                # ...but not so close that walking there reveals nothing. The
+                # robot is often standing right against the frontier ring, and
+                # judging the cluster by a cell under its feet would reject
+                # the whole thing.
+                worthwhile = cluster_distances >= self.min_frontier_distance
+                if self.max_goal_travel > 0.0:
+                    worthwhile &= cluster_distances <= self.max_goal_travel
+                if not worthwhile.any():
+                    continue
+                candidates = np.where(worthwhile, cluster_distances, np.inf)
+                closest = int(np.argmin(candidates))
+                distance = float(candidates[closest])
+                nearest = (
+                    int(cells[closest, 0]),
+                    int(cells[closest, 1]),
+                )
             if distance < self.min_frontier_distance:
                 continue
             score = len(cluster) * math.exp(-distance / self.travel_decay)
             if score > best_score:
                 best_score = score
-                # Aim at the cluster cell nearest its own centroid so the
-                # goal lands on real free space, not an interpolated point.
-                nearest = min(
-                    cluster,
-                    key=lambda cell: (cell[0] - cx) ** 2 + (cell[1] - cy) ** 2,
-                )
                 best = (
                     origin_x + (nearest[0] + 0.5) * resolution,
                     origin_y + (nearest[1] + 0.5) * resolution,
                 )
+        if best is None and unreachable:
+            self.publish_status(
+                f'{unreachable} frontier cluster(s) have no walkable route '
+                'through mapped free space; the robot needs to map its way '
+                'closer before they can be reached'
+            )
         return best
 
     def make_frontier_goal(self, grid, frontier, robot):

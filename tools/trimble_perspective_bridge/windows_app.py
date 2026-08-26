@@ -66,7 +66,7 @@ def dashboard_html():
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TxDOT Digital Twin Inspection Console</title>
+  <title>TxDOT Inspection Console</title>
   <style>
     :root {
       --blue: #003f6b;
@@ -220,9 +220,9 @@ def dashboard_html():
 <body>
   <header>
     <div class="brand">
-      <div class="mark">TxDOT<br>DT</div>
+      <div class="mark">TxDOT<br>INSP</div>
       <div>
-        <h1>Digital Twin Inspection Console</h1>
+        <h1>Inspection Console</h1>
         <div class="subtitle">Spot autonomy, Trimble X7 scanning, AI defect markers, and Nav2 reinspection</div>
       </div>
     </div>
@@ -240,7 +240,7 @@ def dashboard_html():
         </div>
         <div class="actions">
           <button class="primary" onclick="post('/ui/start')">Start Mission</button>
-          <button class="danger" onclick="post('/ui/stop')">Stop + Download Twin</button>
+          <button class="danger" onclick="post('/ui/stop')">Stop Mission</button>
           <button class="secondary" onclick="post('/scan_request', {scan_type:'manual', reason:'dashboard manual scan'})">Request Scan</button>
           <button class="secondary" onclick="post('/scan_finished', {reason:'dashboard released the robot to the next scan location'})">Next Scan Location</button>
         </div>
@@ -388,15 +388,10 @@ class TrimblePerspectiveBridgeApp:
         'jetson_host': 'jetson.local',
         'jetson_user': 'avaradar',
         'jetson_workspace': '~/ros2_ws',
-        'jetson_mode': 'full',
+        'jetson_mode': 'mission',
         'ssh_command': 'ssh',
-        'scp_command': 'scp',
         'remote_start_command': '',
         'remote_stop_command': '',
-        'remote_digital_twin_paths': (
-            '/tmp/digital_twin_defects.yaml;/tmp/digital_twin_anchor.yaml'
-        ),
-        'local_digital_twin_dir': str(Path.home() / 'Documents' / 'DigitalTwin'),
         'perspective_exe': '',
         'export_command': '',
         'export_dir': str(Path.home() / 'Documents' / 'TrimbleExports'),
@@ -448,7 +443,7 @@ class TrimblePerspectiveBridgeApp:
         self.latest_camera_payload = None
 
         self.root = tk.Tk()
-        self.root.title('TxDOT Digital Twin Inspection Console')
+        self.root.title('TxDOT Inspection Console')
         self.root.geometry('1120x820')
         self.root.configure(bg='#f4f7fb')
 
@@ -459,7 +454,6 @@ class TrimblePerspectiveBridgeApp:
         self.jetson_status_var = tk.StringVar(value='Waiting')
         self.trimble_status_var = tk.StringVar(value='Waiting')
         self.upload_status_var = tk.StringVar(value='Waiting')
-        self.twin_status_var = tk.StringVar(value='Waiting')
         self.camera_status_var = tk.StringVar(value='No camera frames yet')
         self.detections_status_var = tk.StringVar(value='No detections yet')
         self.logo_image = None
@@ -519,7 +513,7 @@ class TrimblePerspectiveBridgeApp:
         title_block.pack(side='left', fill='x', expand=True)
         ttk.Label(
             title_block,
-            text='TxDOT Digital Twin Inspection Console',
+            text='TxDOT Inspection Console',
             style='HeaderTitle.TLabel',
         ).pack(anchor='w')
         ttk.Label(
@@ -557,7 +551,6 @@ class TrimblePerspectiveBridgeApp:
         self.add_status_card(cards, 'Jetson / ROS2', self.jetson_status_var, 0)
         self.add_status_card(cards, 'Trimble X7', self.trimble_status_var, 1)
         self.add_status_card(cards, 'Scan Upload', self.upload_status_var, 2)
-        self.add_status_card(cards, 'Digital Twin', self.twin_status_var, 3)
 
         feed_row = ttk.Frame(mission_tab)
         feed_row.pack(fill='x', pady=(0, 14))
@@ -615,7 +608,7 @@ class TrimblePerspectiveBridgeApp:
         ).pack(side='left', padx=(0, 8))
         ttk.Button(
             actions,
-            text='Stop + Download Twin',
+            text='Stop Mission',
             command=self.stop_system,
             style='Danger.TButton',
         ).pack(side='left', padx=8)
@@ -720,7 +713,6 @@ class TrimblePerspectiveBridgeApp:
         self.add_entry(form, 'jetson_workspace', 'Jetson workspace')
         self.add_entry(form, 'jetson_mode', 'Jetson mode')
         self.add_entry(form, 'ssh_command', 'SSH command')
-        self.add_entry(form, 'scp_command', 'SCP command')
         self.add_entry(
             form,
             'remote_start_command',
@@ -745,13 +737,6 @@ class TrimblePerspectiveBridgeApp:
         self.add_path_entry(form, 'reduced_scan_dir', 'Reduced scan folder')
         self.add_entry(form, 'jetson_max_points', 'Jetson max points')
         self.add_path_entry(form, 'jetson_scan_dir', 'Jetson scan folder')
-        self.add_entry(
-            form,
-            'remote_digital_twin_paths',
-            'Remote twin paths',
-            width=80,
-        )
-        self.add_path_entry(form, 'local_digital_twin_dir', 'Local twin folder')
         self.add_entry(form, 'stable_age_sec', 'Stable file age sec')
         self.add_check(form, 'auto_transfer', 'Automatically copy scans to Jetson')
         self.add_check(
@@ -1073,7 +1058,7 @@ class TrimblePerspectiveBridgeApp:
 
     def stop_system(self):
         try:
-            self.set_state('Stopping', 'Stopping ROS and downloading digital twin')
+            self.set_state('Stopping', 'Stopping ROS on the Jetson')
             thread = threading.Thread(target=self.run_jetson_stop, daemon=True)
             thread.start()
         except Exception as error:
@@ -1107,12 +1092,11 @@ class TrimblePerspectiveBridgeApp:
         stop_command = self.remote_stop_command()
         self.events.put(('log', f'Stopping Jetson with: {stop_command}'))
         self.run_command(stop_command)
-        self.download_digital_twin()
         self.events.put((
             'process_status',
-            {'state': 'Stopped', 'detail': 'Digital twin download complete'},
+            {'state': 'Stopped', 'detail': 'ROS stopped on the Jetson'},
         ))
-        self.events.put(('log', 'Stop/download complete'))
+        self.events.put(('log', 'Stop complete'))
 
     def remote_start_command(self):
         configured = self.config.get('remote_start_command', '').strip()
@@ -1124,7 +1108,7 @@ class TrimblePerspectiveBridgeApp:
             f'cd {values["jetson_workspace"]} && '
             'set +u; source /opt/ros/jazzy/setup.bash; set -u; '
             'colcon build --symlink-install '
-            '--packages-select defect_detection pointcloud_bridge && '
+            '--packages-select defect_detection && '
             f'TRIMBLE_WINDOWS_BRIDGE=true '
             f'TRIMBLE_WINDOWS_URL={values["windows_url"]} '
             f'TRIMBLE_REFERENCE_SCAN_ON_START=true '
@@ -1137,7 +1121,7 @@ class TrimblePerspectiveBridgeApp:
         if configured:
             return configured.format(**self.command_values())
         remote = (
-            "pkill -f 'ros2 launch pointcloud_bridge full_pipeline.launch.xml' "
+            "pkill -f 'ros2 launch defect_detection defect_detection.launch.xml' "
             "|| true; "
             "pkill -f 'trimble_windows_bridge' || true"
         )
@@ -1174,26 +1158,6 @@ class TrimblePerspectiveBridgeApp:
         except Exception as error:
             self.events.put(('log', f'Command failed: {error}'))
             return 1
-
-    def download_digital_twin(self):
-        self.events.put((
-            'process_status',
-            {'state': 'Downloading Twin', 'detail': 'Copying artifacts from Jetson'},
-        ))
-        local_dir = Path(self.config['local_digital_twin_dir'])
-        local_dir.mkdir(parents=True, exist_ok=True)
-        remote_paths = [
-            item.strip()
-            for item in self.config['remote_digital_twin_paths'].split(';')
-            if item.strip()
-        ]
-        for remote_path in remote_paths:
-            command = (
-                f'{self.config["scp_command"]} -r '
-                f'{self.ssh_target()}:{remote_path} "{local_dir}"'
-            )
-            self.events.put(('log', f'Downloading twin artifact: {command}'))
-            self.run_command(command)
 
     def launch_perspective(self):
         exe = self.config.get('perspective_exe', '').strip()
@@ -1354,14 +1318,11 @@ class TrimblePerspectiveBridgeApp:
             self.trimble_status_var.set(state)
         if any(token in state_lower for token in ('upload', 'preparing')):
             self.upload_status_var.set(state)
-        if any(token in state_lower for token in ('twin', 'download', 'stopped')):
-            self.twin_status_var.set(state)
 
         if state_lower == 'idle':
             self.jetson_status_var.set('Not started')
             self.trimble_status_var.set('Not verified')
             self.upload_status_var.set('No active upload')
-            self.twin_status_var.set('No twin downloaded')
 
     def update_logo(self):
         if self.logo_label is None:

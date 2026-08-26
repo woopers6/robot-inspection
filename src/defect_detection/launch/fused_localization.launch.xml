@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!--
-  Fused localization only: Spot vision pose + navX IMU + depth-camera VIO,
+  Fused localization only: Spot's vision-frame pose plus the navX IMU,
   blended by a robot_localization EKF into one vision -> body transform.
 
   Brings up just the localization nodes (no map, planner, or Trimble)
@@ -35,8 +35,6 @@
   <arg name="navx_serial_port" default="/dev/ttyACM0"/>
   <arg name="navx_serial_baud" default="115200"/>
 
-  <arg name="depth_odom_topic" default="/oak/odom"
-       description="Depth-camera visual-odometry topic fed to the EKF."/>
   <arg name="spot_odom_topic" default="/spot/odom"/>
   <arg name="ekf_config"
        default="$(find-pkg-share defect_detection)/config/ekf.yaml"/>
@@ -47,7 +45,7 @@
     <arg name="publish_camera" value="false"/>
     <arg name="visualization" value="false"/>
     <arg name="infrastructure_planner" value="false"/>
-    <arg name="digital_twin_map" value="false"/>
+    <arg name="occupancy_map" value="false"/>
     <arg name="scan_planner" value="false"/>
     <arg name="mission_manager" value="false"/>
 
@@ -64,7 +62,6 @@
     <arg name="fused_localization" value="true"/>
     <arg name="fused_world_frame" value="$(var fused_world_frame)"/>
     <arg name="ekf_config" value="$(var ekf_config)"/>
-    <arg name="depth_odom_topic" value="$(var depth_odom_topic)"/>
 
     <arg name="navx_imu" value="true"/>
     <arg name="navx_mode" value="$(var navx_mode)"/>

@@ -9,16 +9,16 @@ so you know it worked before moving on.
 
 ## What you're building
 
-A robot (Boston Dynamics **Spot**) walks around a site, builds a map with a
-depth camera, drives itself to the best spots, and takes 3D laser scans with a
-**Trimble X7** scanner. You supervise it from a laptop.
+A robot (Boston Dynamics **Spot**) walks around a site, builds a map with its
+own built‑in depth cameras, drives itself to the best spots, and takes 3D laser
+scans with a **Trimble X7** scanner. You supervise it from a laptop.
 
 It runs on **two computers**, and there's a good reason for the split:
 
 | | **Jetson** (rides on Spot) | **Windows laptop** (you hold it) |
 |---|---|---|
 | Runs | The robot brain: mapping, planning, driving Spot | Trimble **Perspective** + a small "bridge" app |
-| Talks to | Spot and the depth camera | The Trimble X7 scanner, and the Jetson |
+| Talks to | Spot — which is also the depth sensor | The Trimble X7 scanner, and the Jetson |
 | Why it exists | It's the autonomy computer, on the robot | **Perspective only runs on Windows** — that's the whole reason there are two computers |
 
 The laptop does **no** mapping or driving. It's just the scanner's remote and
@@ -32,12 +32,12 @@ walking — it just can't take scans until it's back.
 **Hardware you need:**
 - Spot robot, powered, with its tablet controller.
 - An **NVIDIA Jetson Orin** (Nano/NX/AGX) mounted on Spot as a payload.
-- A **depth camera** (Luxonis **Oak‑D Pro**), USB‑connected to the Jetson.
 - A **Trimble X7** scanner (with its tripod).
 - A **Windows laptop** with Trimble **Perspective** installed.
-- A **Beryl AX** travel router (creates the field Wi‑Fi network).
-- A **USB Wi‑Fi adapter** for the laptop (so it can be on the scanner's Wi‑Fi
-  *and* the robot network at once). See the network guide below.
+- A **USB Wi‑Fi adapter** for the laptop, so it can be on the scanner's Wi‑Fi
+  *and* Spot's Wi‑Fi at the same time. One radio cannot do both, and
+  Perspective needs the scanner's. No separate field router is needed —
+  **Spot's own access point is the field network.**
 
 **Accounts / software you need:**
 - The **GitHub repository** (this project). If it's private, make sure your
@@ -49,11 +49,11 @@ walking — it just can't take scans until it's back.
 **Roughly how it goes (about half a day the first time):**
 1. **Jetson** — download the code and install the robot software (most of the work).
 2. **Windows laptop** — download the code and install the bridge app.
-3. **Network** — put both computers on the Beryl Wi‑Fi so they can talk.
+3. **Network** — the Jetson is wired to Spot; the laptop joins Spot's Wi‑Fi.
 4. **First run** — test with no hardware, then a supervised real mission.
 
-> **Tip:** Do the whole **no‑hardware test** at the end of Part 1 first. If that
-> runs, your software is good, and you've only got wiring and network left.
+> **Tip:** do Part 3 (network) early. It is the part most likely to surprise
+> you, and it needs nothing but the robot powered on.
 
 ---
 
@@ -69,14 +69,13 @@ This is the most common source of confusion, so keep it straight:
 |---|:---:|:---:|
 | ROS 2 Jazzy (+ `ros-jazzy-*` packages) | ✅ | ❌ |
 | Python mapping libs (`numpy`, `opencv-python`, `pyyaml`) | ✅ | ❌ |
-| Spot SDK (`bosdyn-client`) + scan libs (`laspy`, `lazrs`) | ✅ | ❌ |
-| Depth‑camera driver (`depthai-ros`) | ✅ | ❌ |
+| Spot SDK (`bosdyn-client`) | ✅ | ❌ |
 | `colcon build` of this project | ✅ | ❌ |
 | **Trimble Perspective** (vendor app) | ❌ | ✅ |
 | **Python 3.12 for Windows** + bridge‑app deps | ❌ | ✅ |
 | This project's code (git clone) | ✅ full workspace | ✅ only the `tools/trimble_perspective_bridge` folder is used |
 
-In one line: **anything about ROS / Spot / the camera → Jetson only. Anything
+In one line: **anything about ROS / Spot / the cameras → Jetson only. Anything
 about Trimble Perspective → Windows only.** The two machines just message each
 other over the network (Part 3).
 
@@ -168,56 +167,72 @@ ros2 --help        # should print ROS command help, not "command not found"
 AI model to install, no GPU setup. Just a few Python packages:
 
 ```bash
-pip3 install opencv-python numpy pyyaml
+pip3 install numpy pyyaml
 ```
 
-### 1.4 Install the Spot SDK and scan libraries
+### 1.4 Install the Spot SDK
 
-**What this is:** the code that lets the Jetson talk to Spot and read `.las`
-scan files. These are listed in `requirements-field.txt` (Spot's `bosdyn-client`,
-plus `laspy`/`lazrs`):
+**What this is:** the code that lets the Jetson talk to Spot — its depth
+cameras, its pose, and its motion. Listed in `requirements-field.txt`:
 
 ```bash
 cd ~/ros2_ws
 pip3 install --user -r requirements-field.txt
 ```
 
-### 1.5 Install the depth‑camera driver
+### 1.5 The depth cameras (nothing to install)
 
-**What this is:** the program that turns the Oak‑D camera into ROS data. Our
-software **subscribes** to the camera; it doesn't start it for you.
+**What this is:** Spot's own five stereo pairs — front‑left, front‑right, left,
+right, and back — are the mapping sensor. There is no camera driver to install
+and no USB camera to plug in. Our `spot_depth_cloud` node pulls the depth
+images straight off the robot over the Spot SDK you installed in step 1.4 and
+publishes one fused point cloud on `/depth/points`.
 
-```bash
-sudo apt install -y ros-jazzy-depthai-ros
-# Let the Jetson talk to the camera over USB without root:
-echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="03e7", MODE="0666"' \
-  | sudo tee /etc/udev/rules.d/80-movidius.rules
-sudo udevadm control --reload-rules && sudo udevadm trigger
-```
-
-The map needs a **point cloud** (3D dots), not just a flat depth image. If your
-camera driver only gives a depth image, also install this and run its
-`point_cloud_xyz` node to create the point‑cloud topic:
+Pulling images needs **only a login** — no lease, no E‑Stop, no motor power. So
+you can test this with Spot sitting still and unpowered:
 
 ```bash
-sudo apt install -y ros-jazzy-depth-image-proc
+ros2 topic hz /depth/points     # while ./scripts/run_field.sh mission is up
 ```
 
-> **Localization is the camera, not Spot.** The mission gets the robot's
-> position entirely from the depth camera's **visual‑inertial odometry**
-> (topic `/oak/odom`) — Spot's leg/joint‑encoder odometry is **not** used at
-> all. So your camera launch must also **publish odometry**: enable the OAK's
-> on‑device VIO, or run a VIO / RTAB‑Map node that outputs `/oak/odom`. Check
-> it's alive with `ros2 topic hz /oak/odom` before a mission. (If it isn't
-> publishing, the robot won't be localized and the map won't build.)
+> **What these cameras are.** Projector‑assisted stereo, 424×240, a full 360°
+> ring around the robot but useful only from about **0.3 m to 4 m**. They are
+> not lidar and not a long‑range payload camera. Every distance in the mission
+> settings is sized for that reach, so a big site will map slowly, and flat
+> untextured walls will drop out. Expect a good map of a small cluttered area.
+
+> **Localization is the camera, not the legs.** The mission gets the robot's
+> position from Spot's **`vision` frame**, which is Spot's own *visual*
+> odometry — drift‑corrected and gravity‑aligned. Spot's leg/joint‑encoder
+> (`odom`) frame is **not** used at all. Nothing extra to run: the
+> `spot_localization_bridge` publishes it, and `SPOT_LOCALIZATION=true` in
+> `field.env` turns it on.
+
+> **Checking the cameras line up.** In RViz, colour `/depth/points` by
+> `intensity` and look straight down at the robot. Every point is tagged with
+> the camera that saw it, so five contiguous wedges forming a ring means the
+> geometry is right. A map that looks mirrored top‑to‑bottom means something
+> is wrong with the camera geometry, not with your driving.
+
+> **On a big open site**, most of what the cameras report is "nothing within
+> 4 m", and the few things worth mapping are lying on the ground. The stack is
+> set up for that: rays that saw nothing are what fill the map in with free
+> space, and the obstacle band starts 6 cm off the ground so a kerb or a
+> pallet counts. Two things to expect in the field:
+>
+> - **low objects appear late.** Past about 2 m a low object and a slight
+>   downslope look identical, so the robot picks them up as it gets closer.
+> - **the scan chain may stop after one station.** Registration keys on
+>   structure the map saw, and on an open site there is little of it within
+>   4 m. The planner prints why on `/infrastructure/planner_status`.
 
 ### 1.6 (Optional) Fused localization
 
-**Skip this** — leave it off. Localization comes from the depth camera alone
-(step 1.5). This optional EKF would fuse Spot's kinematic pose + an IMU back
-into the estimate, which reintroduces Spot's joint‑encoder odometry — the
-opposite of the camera‑only setup. Only enable it if you deliberately decide
-you want Spot's pose in the mix again:
+**Skip this** — leave it off. Localization comes from Spot's vision frame
+alone (step 1.5). This optional EKF blends that pose with a navX IMU's heading
+to hold direction over a long excursion. Both inputs are still camera/IMU;
+Spot's joint‑encoder odometry stays out either way. Turn it on only if you
+have a navX fitted and want it:
 
 ```bash
 sudo apt install -y ros-jazzy-robot-localization   # only if FUSED_LOCALIZATION=true
@@ -256,33 +271,25 @@ nano config/field.env            # or any editor
 
 At minimum, set:
 - `SPOT_IP`, `SPOT_USERNAME`, `SPOT_PASSWORD` — how to reach and log into Spot.
-- `TRIMBLE_WINDOWS_URL` — the laptop's address, e.g. `http://10.0.0.20:8765`
+- `TRIMBLE_WINDOWS_URL` — the laptop on Spot's Wi‑Fi, e.g. `http://192.168.80.20:8765`
   (you'll finalize this in Part 3).
 
-Then confirm the camera topic names match your driver (don't trust the
-defaults):
+Everything else has a working default. There is no camera driver to point at:
+Spot's depth cameras are published by our own node on `/depth/points`, and
+`MAP_DEPTH_POINTS_TOPIC` already matches. You can confirm it once the stack is
+running:
 
 ```bash
-ros2 topic list | grep -E "rgb|depth|points"
-```
-If the names differ, update the `IMAGE_TOPIC` / `MAP_DEPTH_POINTS_TOPIC` lines
-in `config/field.env` to match.
-
-### 1.9 Prove it works with NO hardware
-
-Before touching the robot, run the whole loop in a pure‑software simulation.
-This is the single most useful check in the guide:
-
-```bash
-./scripts/run_field.sh mission --sim synthetic
+ros2 topic hz /depth/points
 ```
 
-**✅ Success check:** a window (RViz) opens and you watch a simulated robot
-explore a map, drive to scan spots, and return "home." If this runs, **your
-Jetson software is fully installed and correct.** Press `Ctrl‑C` to stop.
+### 1.9 Check the install
 
+There is no simulator to rehearse against — the depth cameras are Spot's own,
+so the robot is the test rig. Power Spot on, put it on the payload network, and
+run the preflight, which checks the Spot SDK and whether
 You can also run the built‑in preflight, which checks the Spot SDK and whether
-Spot answers on the network:
+Spot answers:
 
 ```bash
 ./scripts/field_preflight.sh mission
@@ -326,7 +333,7 @@ py windows_app.py
 ```
 (or just double‑click **`Launch Trimble Bridge.bat`**.)
 
-**✅ Success check:** a window titled "TxDOT Digital Twin Inspection Console"
+**✅ Success check:** a window titled "TxDOT Inspection Console"
 opens, and a browser dashboard appears at `http://127.0.0.1:8765`.
 
 ### 2.3 Point it at the Jetson
@@ -335,11 +342,11 @@ In the app's **Settings** tab:
 
 | Setting | Value |
 |---|---|
-| `jetson_host` | the Jetson's IP, e.g. `10.0.0.10` |
+| `jetson_host` | the Jetson's payload‑network IP, e.g. `192.168.50.5` |
 | `jetson_user` | your Jetson login name |
 | `jetson_workspace` | `~/ros2_ws` |
 | `jetson_mode` | `mission` |
-| `windows_advertise_host` | the laptop's robot‑LAN IP, e.g. `10.0.0.20` |
+| `windows_advertise_host` | the laptop's address on Spot's Wi‑Fi, e.g. `192.168.80.20` |
 | `export_dir` | Perspective's scan export folder |
 | `mission_output_dir` | where the final E57 file is saved |
 | `auto_transfer` | **off** — scans stay on the scanner's SD card |
@@ -357,43 +364,90 @@ New-NetFirewallRule -DisplayName "Trimble Bridge" -Direction Inbound `
 
 ## Part 3 — Connect the network
 
-The Jetson and the laptop have to be on the **same Wi‑Fi network** to talk. The
-**Beryl AX** router creates that network.
+**Spot is the network.** There is no field router. The Jetson is wired into
+Spot's payload port, the laptop joins Spot's own Wi‑Fi access point, and Spot
+sits in the middle.
 
-📄 **Full step‑by‑step (with a diagram) is in
-[`docs/field_network_setup.docx`](field_network_setup.docx)** — follow that for
-the router, the Jetson Wi‑Fi, and the laptop's USB Wi‑Fi adapter. The short
-version:
+```text
+[ X7 ] ~~scanner Wi-Fi~~ [ Laptop ] ~~Spot's Wi-Fi~~ [ Spot ] --payload port-- [ Jetson ]
+                          built-in    192.168.80.x   .80.3 / .50.3   wired      192.168.50.x
+                            radio      USB dongle
+```
 
-- Three separate Wi‑Fi/wired networks that must **not** overlap:
-  - Spot ↔ Jetson: **wired** over Spot's payload port (`192.168.50.x`)
-  - Jetson ↔ laptop: the **Beryl** Wi‑Fi (`10.0.0.0/24`)
-  - laptop ↔ X7: the **scanner's own Wi‑Fi**
-- Give fixed addresses: Jetson `10.0.0.10`, laptop `10.0.0.20`.
-- The laptop needs **two Wi‑Fi radios** (its built‑in one on the X7, the USB
-  adapter on the Beryl) because one radio can't be on two Wi‑Fis at once.
+Three networks that must not overlap, and none of them is a router you own:
+
+| Link | Network | Address |
+|---|---|---|
+| Spot ↔ Jetson | Spot's payload port, **wired** | robot `192.168.50.3`, Jetson `192.168.50.x` |
+| Spot ↔ laptop | Spot's own Wi‑Fi AP | robot `192.168.80.3`, laptop `192.168.80.x` |
+| laptop ↔ X7 | the scanner's own Wi‑Fi | whatever Perspective already uses |
+
+The laptop still needs **two radios**: built‑in on the X7 (leave Perspective
+exactly as it works today), USB dongle on Spot's AP.
 
 **What talks to what:**
 
 | From → To | Port | Purpose |
 |---|---|---|
-| Jetson → Spot | 443 | robot pose + motion (Spot SDK) |
+| Jetson → Spot | 443 | robot pose, depth images, motion (Spot SDK) |
 | Jetson → laptop | 8765 | asks for scans, checks status |
 | laptop → Jetson | 22 (SSH) | starts/stops the robot software |
-| laptop ↔ X7 | scanner Wi‑Fi | Perspective runs the scan |
 
-Set the **same `ROS_DOMAIN_ID`** (default `42`) on the Jetson.
+### 3.1 Check that Spot bridges its two networks
 
-**✅ Success check — test both directions before the robot leaves the bench:**
+Everything above depends on one thing: whether Spot forwards traffic between
+the Wi‑Fi clients and the payload port. **Test this before you rely on it** —
+it takes two minutes and decides which of the two setups below you need.
+
+Join the laptop's dongle to Spot's Wi‑Fi, then:
+
+```powershell
+ping 192.168.50.3                  # the robot, on its payload network
+ping <jetson-payload-ip>           # the Jetson
+ssh <user>@<jetson-payload-ip> "echo ok"
+```
+
+**If those succeed** — you are done. Use the Jetson's payload address
+everywhere (`jetson_host` in the bridge app), and the laptop's Spot‑Wi‑Fi
+address for `windows_advertise_host` / `TRIMBLE_WINDOWS_URL`. Nothing else to
+build.
+
+**If the pings fail**, Spot is not routing between the two, and you have two
+options:
+
+- **Add a route on the laptop**, pointing the payload subnet at Spot:
+  ```powershell
+  route -p add 192.168.50.0 mask 255.255.255.0 192.168.80.3
+  ```
+  Re‑run the test. If it still fails, Spot itself is not forwarding and no
+  route on the laptop will change that.
+- **Register the bridge as a Spot payload service.** This is Boston Dynamics'
+  supported answer and it does not depend on routing at all: a payload
+  registers a gRPC service with Spot's directory
+  (`DirectoryRegistrationKeepAlive` + `GrpcServiceRunner`), and clients reach
+  it *through the robot* on port 443, with Spot doing the authentication.
+  It is more work — the bridge speaks HTTP today, and SSH cannot be proxied
+  this way, so `Start Mission` would have to become a command the Jetson pulls
+  during its existing poll rather than something the laptop pushes over SSH.
+
+Set the **same `ROS_DOMAIN_ID`** (default `42`) on the Jetson. Only the Jetson
+runs ROS, so DDS never leaves it.
+
+**✅ Success check — both directions, before the robot leaves the bench:**
 ```bash
 # On the Jetson
-ping 10.0.0.20 && curl http://10.0.0.20:8765/status
+curl http://<laptop-spot-wifi-ip>:8765/status
 ```
 ```powershell
 # On the laptop
-ssh <user>@10.0.0.10 "echo ok"
+ssh <user>@<jetson-payload-ip> "echo ok"
 ```
-Both should succeed (the `curl` returns some JSON; the `ssh` prints `ok`).
+The `curl` returns JSON; the `ssh` prints `ok`.
+
+> **Why not a travel router?** It works, but it is one more thing to carry,
+> charge, mount and configure, and it puts a hop between two machines that are
+> both already attached to Spot. Spot's AP reaches as far as you should be
+> letting the robot walk from the operator anyway.
 
 ---
 
@@ -431,9 +485,6 @@ Both should succeed (the `curl` returns some JSON; the `ssh` prints `ok`).
 ## Everyday use (after it's all installed)
 
 ```bash
-# no-hardware demo (great for showing the flow):
-./scripts/run_field.sh mission --sim synthetic
-
 # real mission, no driving (supervised):
 ROBOT_GOAL_BRIDGE=false ./scripts/run_field.sh mission
 
@@ -441,9 +492,9 @@ ROBOT_GOAL_BRIDGE=false ./scripts/run_field.sh mission
 ROBOT_GOAL_BRIDGE=true ROBOT_GOAL_BACKEND=spot_sdk ./scripts/run_field.sh mission
 ```
 
-Other modes: `./scripts/run_field.sh demo` (real robot, invented site, open
-area only) and `./scripts/run_field.sh slam` (camera‑only mapping, no Spot or
-Trimble). Run `./scripts/run_field.sh --help` for all options.
+The only other mode is `./scripts/run_field.sh bench`: brings up the robot link
+and the Trimble console with no mapping, planning or mission, for checking the
+wiring. Run `./scripts/run_field.sh --help` for the details.
 
 ---
 
@@ -463,21 +514,35 @@ it names the missing piece.
 **The robot never moves to the next scan spot** — that's *expected*. It waits
 for you to press **"Next scan location"** in the bridge app. If pressing it does
 nothing, the Jetson can't reach the laptop: on the Jetson, check
-`curl http://10.0.0.20:8765/status` returns JSON with a `scans_completed`
+`curl http://<laptop-ip>:8765/status` returns JSON with a `scans_completed`
 number. If that fails, revisit Part 3 (network) and the firewall (2.4).
 
-**Jetson can't reach the laptop / no `wlan0`** — a network problem. Work through
-[`docs/field_network_setup.docx`](field_network_setup.docx); confirm both are on
-the Beryl Wi‑Fi with the right IPs.
+**Jetson can't reach the laptop, or the laptop can't SSH the Jetson** — almost
+always Spot not bridging its two networks. Re‑run the check in Part 3.1: from
+the laptop, `ping 192.168.50.3` proves you can see the payload network at all.
 
-**A hole in the map right under the robot** — the depth camera isn't feeding the
-map. Check the point‑cloud topic exists (`ros2 topic hz /depth/points`) and that
-your `MAP_DEPTH_POINTS_TOPIC` in `field.env` matches `ros2 topic list`.
+**The map stays empty / the robot never picks a goal on an open site** —
+check `SPOT_DEPTH_PUBLISH_FREE_RAYS=true` in `field.env`. Turning it off means
+only things the cameras actually saw get into the map, and in an open yard
+that is nothing at all, so no cell is ever marked free and the frontier
+planner has nowhere to send the robot.
 
-**Robot returns but misses its start spot** — the camera's visual‑inertial
-odometry has drifted. Check `/oak/odom` is healthy (`ros2 topic hz /oak/odom`)
-and that the camera has enough texture/light for VIO; poor VIO is the usual
-cause. (Localization is camera‑only by design — Spot's odometry is not used.)
+**A ring of obstacles around the robot on sloping ground** — the ground is
+being read as a wall. Raise `SPOT_DEPTH_GROUND_SLOPE_TOLERANCE` (0.06 is about
+3.4 degrees of grade). Raising it also blinds the near field to low clutter,
+so raise it only as far as the site needs.
+
+**A hole in the map right under the robot** — the depth cameras aren't feeding
+the map. Check the point‑cloud topic exists (`ros2 topic hz /depth/points`) and
+that your `MAP_DEPTH_POINTS_TOPIC` in `field.env` matches `ros2 topic list`.
+
+**The map only ever reaches a few metres** — that is the sensor, not a fault.
+Spot's stereo tops out around 4 m.
+
+**Robot returns but misses its start spot** — Spot's visual odometry has
+drifted. It needs texture and light like any camera; a blank warehouse floor in
+poor light is the usual cause. (Localization is camera‑only by design — Spot's
+leg‑encoder odometry is not used.)
 
 **Spot doesn't answer** — wrong `SPOT_IP`, or it's not on the network yet. Run
 `./scripts/field_preflight.sh mission` and `ping <SPOT_IP>`.
@@ -493,7 +558,7 @@ cause. (Localization is camera‑only by design — Spot's odometry is not used.
   version.
 - **colcon build** — compiles this project's code so ROS can run it.
 - **Occupancy map** — the 2D map of free vs. blocked space the robot builds from
-  the depth camera.
+  Spot's depth cameras.
 - **Topic** — a named channel programs use to share data (e.g. `/depth/points`).
 - **TF** — ROS's bookkeeping of where each part is in space (camera vs. robot vs.
   map).

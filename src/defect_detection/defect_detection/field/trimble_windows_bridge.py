@@ -43,9 +43,9 @@ class TrimbleWindowsBridge(Node):
         super().__init__('trimble_windows_bridge')
 
         self.declare_parameter('windows_url', 'http://127.0.0.1:8765')
-        self.declare_parameter('scan_required_topic', '/digital_twin/scan_required')
-        self.declare_parameter('scan_reason_topic', '/digital_twin/scan_reason')
-        self.declare_parameter('waypoint_arrived_topic', '/digital_twin/waypoint_arrived')
+        self.declare_parameter('scan_required_topic', '/mission/scan_required')
+        self.declare_parameter('scan_reason_topic', '/mission/scan_reason')
+        self.declare_parameter('waypoint_arrived_topic', '/mission/waypoint_arrived')
         self.declare_parameter(
             'inspection_goal_topic',
             '/infrastructure/inspection_goal',
@@ -66,7 +66,7 @@ class TrimbleWindowsBridge(Node):
         # arrives over ROS. Poll the Windows app instead and report it, or
         # the planner would hold position until its scan timeout on every
         # single station.
-        self.declare_parameter('scan_complete_topic', '/digital_twin/scan_complete')
+        self.declare_parameter('scan_complete_topic', '/mission/scan_complete')
         self.declare_parameter('status_poll_period_sec', 2.0)
         # The robot parks in SCAN and waits for the operator to release it to
         # the next station. 0 means wait for the operator indefinitely (only

@@ -1,11 +1,10 @@
 # robot_localization EKF for fused localization.
 #
-# Blends three sources into one drift-corrected vision -> body transform:
+# Blends two sources into one drift-corrected vision -> body transform:
 #   odom0 = Spot vision-frame pose  (absolute x, y, yaw)  -> global anchor
 #   imu0  = navX AHRS               (absolute yaw)         -> heading hold
-#   odom1 = depth-camera VIO        (relative x, y, yaw)   -> smooth motion
 #
-# The frames (map/odom/world/base_link) and the odom0/imu0/odom1 TOPIC names
+# The frames (map/odom/world/base_link) and the odom0/imu0 TOPIC names
 # are set from fused_localization.launch.xml / defect_detection.launch.xml,
 # so this file only holds the fusion configuration. The '/**' wildcard makes
 # it apply whatever the node is named.
@@ -48,15 +47,3 @@
                   false, false, false,
                   false, false, false,
                   false, false, false]
-
-    # Depth-camera visual odometry: fused differentially, so only its
-    # frame-to-frame motion is used. That gives smooth local motion without
-    # letting VIO drift fight Spot's absolute pose.
-    odom1_differential: true
-    odom1_relative: false
-    odom1_queue_size: 10
-    odom1_config: [true,  true,  false,
-                   false, false, true,
-                   false, false, false,
-                   false, false, false,
-                   false, false, false]

@@ -1,83 +1,77 @@
 <?xml version="1.0"?>
 <launch>
-  <arg name="publish_camera" default="true"
-       description="Publish frames from the local camera."/>
-  <arg name="camera_index" default="0"
-       description="OpenCV/V4L2 camera device index."/>
-  <arg name="camera_frame" default="camera_optical_frame"
-       description="Frame ID attached to camera images."/>
-  <arg name="camera_frame_rate" default="30.0"
-       description="Requested camera publication rate."/>
-  <arg name="camera_reconnect_interval_sec" default="2.0"/>
-  <arg name="image_topic" default="/ros2_image"/>
-  <arg name="pointcloud_topic" default="/cloud/points"/>
-  <arg name="depth_localization" default="false"
-       description="Use depth-camera visual odometry/VSLAM as the localization source. Off by default: Spot's own vision frame is the mission frame."/>
-  <arg name="depth_odom_topic" default="/oak/odom"/>
-  <arg name="depth_odom_frame" default="depth_odom"/>
-  <arg name="depth_odom_base_frame" default="body"/>
-  <arg name="depth_odom_use_message_frame_ids" default="true"/>
-  <arg name="visualization" default="true"
-       description="Republish the cloud for the RViz displays."/>
+  <!-- Spot's own depth cameras: five stereo pairs, a 360 degree ring out to
+       about 4 m, fused into one cloud in Spot's gravity-aligned vision
+       frame. This is the only depth sensor in the field, so it is the only
+       thing that builds the map. -->
+  <arg name="spot_depth_cloud" default="false"
+       description="Publish a fused point cloud from Spot's five onboard stereo depth cameras."/>
+  <arg name="spot_depth_image_sources" default="['']"
+       description="Filter of Spot depth cameras to use, by camera ('back') or source ('back_depth'). Empty = every depth source the robot advertises, so an arm or payload camera is picked up without a config change."/>
+  <arg name="spot_depth_min_range_m" default="0.5"
+       description="Below this it is mostly Spot's own feet."/>
+  <arg name="spot_depth_max_range_m" default="4.0"
+       description="Spot's stereo operating range. Going higher just adds noise."/>
+  <arg name="spot_depth_publish_rate_hz" default="2.0"
+       description="Five depth images per tick over gRPC; keep the comms link clear."/>
+  <arg name="spot_depth_decimate" default="2"
+       description="Stride applied to the depth image itself, so it saves the deprojection as well as the bandwidth. 1 = full density."/>
+  <arg name="spot_depth_max_points_per_cloud" default="20000"/>
+  <!-- The obstacle slice, measured from the GROUND, not from the body: on
+       an open site the only things worth mapping are lying on it, and a
+       floor set at body height makes a pallet or a kerb invisible. -->
+  <arg name="spot_depth_min_height_m" default="0.06"/>
+  <arg name="spot_depth_max_height_m" default="2.0"/>
+  <arg name="spot_depth_standing_height_m" default="0.52"
+       description="How far the ground sits below the body. Only has to be close enough to put the ground plane near zero."/>
+  <arg name="spot_depth_ground_slope_tolerance" default="0.06"
+       description="Allowed ground height error per metre of range. Without it a gentle downslope reads as a ring of walls at max range; too much of it blinds the near field, where low clutter matters most. 0.06 rejects a 4 degree grade out to 8m and still sees a 12cm kerb at 1m."/>
+  <!-- Rays that saw nothing. In the open these are most of the image, and
+       they are the only thing that makes free space, and therefore
+       frontiers, and therefore exploration, exist at all. -->
+  <arg name="spot_depth_publish_free_rays" default="true"/>
+  <arg name="spot_depth_free_ray_decimate" default="8"
+       description="Coarser than decimate on purpose: each free ray costs a raytrace downstream and a thinned fan clears the same ground."/>
+  <arg name="spot_depth_max_free_rays_per_cloud" default="4000"/>
+  <arg name="spot_depth_publish_source_index" default="true"
+       description="Tag each point with the camera that saw it. Colour by intensity in RViz, look straight down: five contiguous sectors forming a ring means the extrinsics are right."/>
   <arg name="rviz" default="false"
        description="Open RViz with the point-cloud and marker displays configured."/>
-  <arg name="visualization_pointcloud_topic" default="/rviz/pointcloud"/>
-  <arg name="markers_topic" default="/detection_markers"/>
-  <arg name="box_alpha" default="0.30"/>
-  <arg name="label_height" default="0.15"/>
-  <arg name="marker_lifetime_sec" default="0.50"/>
   <arg name="navigation_target_frame" default="map"/>
-  <arg name="navigation_base_frame" default="base_link"/>
-  <arg name="trimble_scan_watcher" default="false"
-       description="Watch a folder for completed Trimble X7 LAS/LAZ scans."/>
-  <arg name="trimble_scan_directory" default="/tmp/trimble_scans"/>
-  <arg name="trimble_scan_topic" default="/trimble/x7/scan_points"/>
-  <arg name="trimble_scan_frame" default="map"/>
-  <arg name="trimble_scan_max_points" default="500000"/>
-  <arg name="trimble_require_scan_request" default="true"/>
-  <arg name="scan_complete_topic" default="/digital_twin/scan_complete"
+  <arg name="navigation_base_frame" default="body"/>
+  <arg name="scan_complete_topic" default="/mission/scan_complete"
        description="Reported by the Windows bridge; the X7 keeps its scans on its own SD card, so nothing returns over ROS."/>
-  <arg name="scan_required_topic" default="/digital_twin/scan_required"/>
-  <arg name="scan_reason_topic" default="/digital_twin/scan_reason"/>
-  <arg name="digital_twin_map" default="false"
-       description="Build a 2D occupancy map from the depth camera (and, in sim/demo, a long-range cloud source)."/>
-  <arg name="digital_twin_map_topic" default="/digital_twin/map"/>
-  <arg name="digital_twin_map_resolution" default="0.10"/>
-  <arg name="digital_twin_scan_origin_x" default="0.0"/>
-  <arg name="digital_twin_scan_origin_y" default="0.0"/>
-  <arg name="digital_twin_accumulate" default="true"
+  <arg name="scan_required_topic" default="/mission/scan_required"/>
+  <arg name="scan_reason_topic" default="/mission/scan_reason"/>
+  <arg name="occupancy_map" default="false"
+       description="Build the 2D occupancy grid from Spot's depth cameras."/>
+  <arg name="occupancy_map_topic" default="/mapping/occupancy"/>
+  <arg name="map_resolution" default="0.10"/>
+  <arg name="map_scan_origin_x" default="0.0"/>
+  <arg name="map_scan_origin_y" default="0.0"/>
+  <arg name="map_accumulate" default="true"
        description="Merge every observation into one persistent occupancy map."/>
-  <arg name="digital_twin_use_tf_scan_origin" default="true"
+  <arg name="map_use_tf_scan_origin" default="true"
        description="Raytrace from each sensor's own pose rather than a fixed origin."/>
-  <!-- Optional long-range cloud source: off in the field (depth only);
-       the simulator and demo enable it to feed their world cloud in. -->
-  <arg name="map_cloud_enabled" default="false"/>
-  <arg name="map_cloud_topic" default="/cloud/points"/>
-  <arg name="map_cloud_min_z" default="-0.25"/>
-  <arg name="map_cloud_max_z" default="1.20"/>
-  <arg name="map_cloud_max_range_m" default="40.0"/>
-  <arg name="map_cloud_max_points_per_update" default="40000"/>
-  <arg name="map_cloud_sensor_frame" default=""/>
-  <arg name="map_cloud_update_period_sec" default="0.5"/>
-  <!-- Depth camera (Oak-D Pro): short range and dense, the field map's
-       backbone and the only sensor that builds the field map. -->
+  <!-- Spot's onboard depth: short range and dense, and the only sensor
+       that builds the field map. -->
   <arg name="map_depth_enabled" default="true"/>
   <arg name="map_depth_points_topic" default="/depth/points"/>
-  <arg name="map_depth_min_z" default="-0.25"/>
-  <arg name="map_depth_max_z" default="1.20"/>
-  <arg name="map_depth_max_range_m" default="5.0"/>
+  <!-- A backstop, not the height filter. The depth publisher gates
+       obstacles against the ground plane it measures per shot, which is the
+       only way to keep low clutter without painting sloping ground as a
+       wall; a tight window here would silently undo that. -->
+  <arg name="map_depth_min_z" default="-2.0"/>
+  <arg name="map_depth_max_z" default="3.0"/>
+  <arg name="map_depth_max_range_m" default="3.5"/>
   <arg name="map_depth_max_points_per_update" default="20000"/>
+  <arg name="map_depth_max_free_rays_per_update" default="4000"/>
   <arg name="map_depth_sensor_frame" default=""/>
   <arg name="map_depth_update_period_sec" default="0.5"/>
-  <arg name="waypoint_arrived_topic" default="/digital_twin/waypoint_arrived"/>
-  <arg name="frame_anchor" default="false"
-       description="Legacy: anchored the twin map frame to the robot world frame when Trimble scans built the map. The map is now built directly in Spot's world frame, so no anchoring step exists."/>
+  <arg name="waypoint_arrived_topic" default="/mission/waypoint_arrived"/>
   <arg name="robot_world_frame" default="vision"/>
-  <arg name="anchor_request_topic" default="/digital_twin/anchor_request"/>
-  <arg name="anchor_store_path" default="/tmp/digital_twin_anchor.yaml"/>
-  <arg name="auto_anchor_on_first_scan" default="true"/>
 
-  <!-- Frontier explorer: drives the robot to map the site with the Oak-D
+  <!-- Frontier explorer: drives the robot to map the site with the depth
        occupancy grid. Time-efficient cost/utility frontier selection,
        bounded to a radius around the mission start. No object detection is
        involved; goals come only from the shape of the map. -->
@@ -85,29 +79,64 @@
        description="Plan frontier exploration goals from the occupancy map."/>
   <arg name="infrastructure_goal_topic"
        default="/infrastructure/inspection_goal"/>
-  <arg name="infrastructure_goal_cooldown_sec" default="20.0"/>
+  <arg name="infrastructure_goal_cooldown_sec" default="8.0"/>
   <arg name="planner_status_topic" default="/infrastructure/planner_status"/>
-  <arg name="exploration_radius_m" default="40.0"
+  <arg name="exploration_radius_m" default="15.0"
        description="Cap exploration to this radius around the mission start pose."/>
   <arg name="planner_min_frontier_distance_m" default="1.0"/>
-  <arg name="planner_travel_decay_m" default="8.0"
+  <arg name="planner_travel_decay_m" default="4.0"
        description="Cost/utility decay: smaller keeps the robot greedy and nearby (faster); larger tolerates longer drives for bigger frontiers."/>
-  <arg name="planner_min_frontier_cluster_cells" default="4"/>
+  <arg name="planner_min_frontier_cluster_cells" default="3"/>
+  <!-- Score frontiers by the walk through observed free space instead of a
+       straight line, and refuse any beyond the cap (0 = no cap). At 4 m of
+       reach the map is a narrow tube along the walked path, so a straight
+       line to a distant frontier crosses ground nothing has ever seen. -->
+  <arg name="exploration_use_travel_distance" default="true"/>
+  <arg name="exploration_max_goal_travel_m" default="8.0"/>
+  <arg name="exploration_travel_grid_resolution_m" default="0.25"/>
   <arg name="allow_exploration_topic" default="/mission/allow_exploration"/>
 
   <!-- Scan planner: after exploration, ranks free cells on the finished
-       map by openness * centrality and takes the X7 scans at the best few
-       well-separated vantages. Map-only; no object detection. -->
+       map by openness * centrality, then chains the X7 scan stations so
+       each is a short walk from the last and shares enough structure with it
+       for Perspective's cloud-to-cloud registration. Map-only; no object
+       detection. -->
   <arg name="scan_planner" default="true"
        description="Pick the best scan vantages from the map and trigger the X7 there."/>
   <arg name="start_scanning_topic" default="/mission/start_scanning"/>
   <arg name="scanning_complete_topic" default="/mission/scanning_complete"/>
   <arg name="scan_max_stations" default="3"/>
-  <arg name="scan_min_separation_m" default="8.0"
-       description="Minimum spacing between chosen scan vantages."/>
-  <arg name="scan_openness_radius_m" default="3.0"/>
-  <arg name="scan_min_openness" default="0.6"/>
-  <arg name="scan_centrality_scale_m" default="10.0"/>
+  <arg name="scan_min_separation_m" default="4.0"
+       description="Preferred spacing between chosen scan vantages."/>
+  <arg name="scan_min_separation_floor_m" default="2.0"
+       description="Closest the spacing may be relaxed to when nothing further out shares enough structure to register."/>
+  <arg name="scan_openness_radius_m" default="1.5"/>
+  <arg name="scan_min_openness" default="0.5"/>
+  <arg name="scan_centrality_scale_m" default="6.0"/>
+  <!-- Travel cap: no scan station is more than this far, on foot through
+       free space, from the previous one (or from the start pose for the
+       first). Short legs keep camera-only odometry drift small between
+       stations and keep consecutive scans looking at common structure. -->
+  <arg name="scan_max_leg_travel_m" default="8.0"/>
+  <arg name="scan_travel_grid_resolution_m" default="0.25"/>
+  <!-- Shared-landmark gate. Consecutive stations must have at least
+       scan_min_shared_view_fraction of their view of the site in common
+       (~30% is the usual rule of thumb for a cloud-to-cloud fit), over
+       structure big enough to constrain it: extent along its dominant
+       direction, width across it, and spread over several bearings.
+       scan_min_shared_landmark_spread_m is the strictest gate and the first
+       to relax on a site whose 2D outline is genuinely near-linear. -->
+  <arg name="scan_landmark_range_m" default="3.5"/>
+  <arg name="scan_landmark_ray_count" default="180"/>
+  <arg name="scan_min_shared_view_fraction" default="0.30"/>
+  <arg name="scan_min_shared_landmark_extent_m" default="2.0"/>
+  <arg name="scan_min_shared_landmark_spread_m" default="0.5"/>
+  <arg name="scan_min_shared_bearing_sectors" default="3"/>
+  <arg name="scan_landmark_sector_count" default="12"/>
+  <arg name="scan_reference_scan_at_start" default="true"
+       description="A reference scan is taken at the start pose, so the first station must share structure with it too."/>
+  <arg name="scan_candidate_spacing_m" default="0.5"/>
+  <arg name="scan_max_station_candidates" default="60"/>
   <arg name="scan_leg_timeout_sec" default="90.0"/>
   <!-- 0 = the robot parks in SCAN and waits for the operator to release it
        to the next scan location; set above zero for a safety auto-skip. -->
@@ -120,14 +149,19 @@
        description="Spot world frame: 'vision' is drift-corrected and is what makes the walk home land accurately; 'odom' is smooth but drifts."/>
   <arg name="spot_odom_topic" default="/spot/odom"/>
   <arg name="spot_odom_publish_rate_hz" default="10.0"/>
+  <!-- Payload credentials. Set these instead of a username/password when the
+       Jetson is registered as a Spot payload; the payload must also be
+       authorized in Spot's admin console or they fail silently. -->
+  <arg name="spot_payload_guid" default=""/>
+  <arg name="spot_payload_secret" default=""/>
   <arg name="spot_publish_tf" default="true"
        description="Let the Spot bridge broadcast world->base TF. Set false when fused_localization is on so the EKF owns the transform."/>
   <!-- Fused localization: an EKF (robot_localization) blends Spot's
-       vision-frame pose, the navX IMU, and depth-camera visual odometry
-       into one drift-corrected map->base_link transform. When on, the
-       Spot bridge publishes odometry only and the EKF owns the TF. -->
+       vision-frame pose with the navX IMU into one drift-corrected
+       map->base_link transform. When on, the Spot bridge publishes
+       odometry only and the EKF owns the TF. -->
   <arg name="fused_localization" default="false"
-       description="Fuse Spot vision pose + navX IMU + depth VIO through an EKF for the mission TF."/>
+       description="Fuse Spot vision pose + navX IMU through an EKF for the mission TF."/>
   <arg name="ekf_config"
        default="$(find-pkg-share defect_detection)/config/ekf.yaml"/>
   <arg name="fused_world_frame" default="vision"
@@ -158,7 +192,7 @@
   <arg name="mission_upload_complete_topic" default="/mission/upload_complete"/>
   <arg name="mission_summary_path" default="/tmp/mission_summary.yaml"/>
   <arg name="mission_max_stations" default="0"/>
-  <arg name="mission_max_excursion_m" default="40.0"/>
+  <arg name="mission_max_excursion_m" default="20.0"/>
   <arg name="mission_duration_sec" default="0.0"/>
   <arg name="mission_no_frontier_patience_sec" default="60.0"/>
   <arg name="mission_breadcrumb_min_spacing_m" default="2.0"/>
@@ -176,7 +210,7 @@
   <arg name="spot_ip" default=""/>
   <arg name="spot_username" default=""/>
   <arg name="spot_password" default=""/>
-  <arg name="spot_command_frame" default="odom"/>
+  <arg name="spot_command_frame" default="vision"/>
   <arg name="spot_goal_duration_sec" default="30.0"/>
   <arg name="spot_arrival_timeout_sec" default="45.0"/>
   <arg name="spot_auto_power_on" default="false"/>
@@ -190,48 +224,54 @@
        description="Notify the Windows Perspective bridge about scan requests and waypoint arrivals."/>
   <arg name="trimble_windows_url" default="http://127.0.0.1:8765"/>
   <arg name="trimble_reference_scan_on_start" default="true"/>
-  <arg name="trimble_camera_preview" default="true"/>
-  <arg name="trimble_camera_preview_rate_hz" default="2.0"/>
-  <arg name="trimble_camera_preview_width" default="640"/>
   <arg name="trimble_scan_timeout_sec" default="0.0"
        description="0 = wait for the operator's 'Next scan location' release; above zero auto-releases the robot after that many seconds."/>
+  <!-- Off: nothing in the stack publishes camera images any more. Point
+       the bridge's own image_topic at a source and turn this on to get a
+       preview in the Windows console. -->
+  <arg name="trimble_camera_preview" default="false"/>
+  <arg name="trimble_camera_preview_rate_hz" default="2.0"/>
+  <arg name="trimble_camera_preview_width" default="640"/>
 
-  <node if="$(var publish_camera)"
+  <!-- The depth source. Fetches all five depth images in one RPC, deprojects
+       each with its own intrinsics, and transforms each with the snapshot
+       attached to that exact shot, so the clouds still fuse while walking.
+       Publishes into navigation_target_frame; nothing downstream transforms
+       the cloud again. -->
+  <node if="$(var spot_depth_cloud)"
         pkg="defect_detection"
-        exec="image_publisher"
-        name="image_publisher"
+        exec="spot_depth_cloud"
+        name="spot_depth_cloud"
         output="screen">
-    <param name="camera_index" value="$(var camera_index)"/>
-    <param name="frame_id" value="$(var camera_frame)"/>
-    <param name="frame_rate" value="$(var camera_frame_rate)"/>
-    <param name="reconnect_interval_sec"
-           value="$(var camera_reconnect_interval_sec)"/>
-  </node>
-
-  <node if="$(var depth_localization)"
-        pkg="defect_detection"
-        exec="depth_localization_bridge"
-        name="depth_localization_bridge"
-        output="screen">
-    <param name="odom_topic" value="$(var depth_odom_topic)"/>
-    <param name="odom_frame" value="$(var depth_odom_frame)"/>
-    <param name="base_frame" value="$(var depth_odom_base_frame)"/>
-    <param name="use_message_frame_ids"
-           value="$(var depth_odom_use_message_frame_ids)"/>
-  </node>
-
-  <node if="$(var visualization)"
-        pkg="defect_detection"
-        exec="visualization_node"
-        name="detection_visualization_node"
-        output="screen">
-    <param name="visualization_pointcloud_topic"
-           value="$(var visualization_pointcloud_topic)"/>
-    <param name="pointcloud_topic" value="$(var pointcloud_topic)"/>
-    <param name="markers_topic" value="$(var markers_topic)"/>
-    <param name="box_alpha" value="$(var box_alpha)"/>
-    <param name="label_height" value="$(var label_height)"/>
-    <param name="marker_lifetime_sec" value="$(var marker_lifetime_sec)"/>
+    <param name="spot_ip" value="$(var spot_ip)"/>
+    <param name="spot_username" value="$(var spot_username)"/>
+    <param name="spot_password" value="$(var spot_password)"/>
+    <param name="spot_payload_guid" value="$(var spot_payload_guid)"/>
+    <param name="spot_payload_secret" value="$(var spot_payload_secret)"/>
+    <param name="image_sources" value="$(var spot_depth_image_sources)"/>
+    <param name="points_topic" value="$(var map_depth_points_topic)"/>
+    <param name="target_frame" value="$(var navigation_target_frame)"/>
+    <param name="spot_frame" value="$(var spot_frame)"/>
+    <param name="min_range_m" value="$(var spot_depth_min_range_m)"/>
+    <param name="max_range_m" value="$(var spot_depth_max_range_m)"/>
+    <param name="publish_rate_hz" value="$(var spot_depth_publish_rate_hz)"/>
+    <param name="decimate" value="$(var spot_depth_decimate)"/>
+    <param name="max_points_per_cloud"
+           value="$(var spot_depth_max_points_per_cloud)"/>
+    <param name="min_height_m" value="$(var spot_depth_min_height_m)"/>
+    <param name="max_height_m" value="$(var spot_depth_max_height_m)"/>
+    <param name="standing_height_m"
+           value="$(var spot_depth_standing_height_m)"/>
+    <param name="ground_slope_tolerance"
+           value="$(var spot_depth_ground_slope_tolerance)"/>
+    <param name="publish_free_rays"
+           value="$(var spot_depth_publish_free_rays)"/>
+    <param name="free_ray_decimate"
+           value="$(var spot_depth_free_ray_decimate)"/>
+    <param name="max_free_rays_per_cloud"
+           value="$(var spot_depth_max_free_rays_per_cloud)"/>
+    <param name="publish_source_index"
+           value="$(var spot_depth_publish_source_index)"/>
   </node>
 
   <node if="$(var rviz)"
@@ -241,44 +281,20 @@
         args="-d $(find-pkg-share defect_detection)/config/defect_visualization.rviz"
         output="screen"/>
 
-  <node if="$(var trimble_scan_watcher)"
-        pkg="defect_detection"
-        exec="trimble_scan_watcher"
-        name="trimble_scan_watcher"
-        output="screen">
-    <param name="scan_directory" value="$(var trimble_scan_directory)"/>
-    <param name="output_topic" value="$(var trimble_scan_topic)"/>
-    <param name="frame_id" value="$(var trimble_scan_frame)"/>
-    <param name="max_points" value="$(var trimble_scan_max_points)"/>
-    <param name="require_scan_request"
-           value="$(var trimble_require_scan_request)"/>
-    <param name="scan_required_topic" value="$(var scan_required_topic)"/>
-  </node>
-
-  <node if="$(var digital_twin_map)"
+  <node if="$(var occupancy_map)"
         pkg="defect_detection"
         exec="pointcloud_to_occupancy"
         name="pointcloud_to_occupancy"
         output="screen">
-    <param name="map_topic" value="$(var digital_twin_map_topic)"/>
-    <param name="resolution" value="$(var digital_twin_map_resolution)"/>
-    <param name="scan_origin_x" value="$(var digital_twin_scan_origin_x)"/>
-    <param name="scan_origin_y" value="$(var digital_twin_scan_origin_y)"/>
-    <param name="accumulate" value="$(var digital_twin_accumulate)"/>
+    <param name="map_topic" value="$(var occupancy_map_topic)"/>
+    <param name="resolution" value="$(var map_resolution)"/>
+    <param name="scan_origin_x" value="$(var map_scan_origin_x)"/>
+    <param name="scan_origin_y" value="$(var map_scan_origin_y)"/>
+    <param name="accumulate" value="$(var map_accumulate)"/>
     <param name="use_tf_scan_origin"
-           value="$(var digital_twin_use_tf_scan_origin)"/>
+           value="$(var map_use_tf_scan_origin)"/>
     <param name="target_frame" value="$(var navigation_target_frame)"/>
     <param name="base_frame" value="$(var navigation_base_frame)"/>
-    <param name="cloud_enabled" value="$(var map_cloud_enabled)"/>
-    <param name="cloud_topic" value="$(var map_cloud_topic)"/>
-    <param name="cloud_min_z" value="$(var map_cloud_min_z)"/>
-    <param name="cloud_max_z" value="$(var map_cloud_max_z)"/>
-    <param name="cloud_max_range_m" value="$(var map_cloud_max_range_m)"/>
-    <param name="cloud_max_points_per_update"
-           value="$(var map_cloud_max_points_per_update)"/>
-    <param name="cloud_sensor_frame" value="$(var map_cloud_sensor_frame)"/>
-    <param name="cloud_update_period_sec"
-           value="$(var map_cloud_update_period_sec)"/>
     <param name="depth_enabled" value="$(var map_depth_enabled)"/>
     <param name="depth_topic" value="$(var map_depth_points_topic)"/>
     <param name="depth_min_z" value="$(var map_depth_min_z)"/>
@@ -286,6 +302,8 @@
     <param name="depth_max_range_m" value="$(var map_depth_max_range_m)"/>
     <param name="depth_max_points_per_update"
            value="$(var map_depth_max_points_per_update)"/>
+    <param name="depth_max_free_rays_per_update"
+           value="$(var map_depth_max_free_rays_per_update)"/>
     <param name="depth_sensor_frame" value="$(var map_depth_sensor_frame)"/>
     <param name="depth_update_period_sec"
            value="$(var map_depth_update_period_sec)"/>
@@ -326,7 +344,6 @@
     <param name="base_link_frame" value="$(var navigation_base_frame)"/>
     <param name="odom0" value="$(var spot_odom_topic)"/>
     <param name="imu0" value="$(var navx_imu_topic)"/>
-    <param name="odom1" value="$(var depth_odom_topic)"/>
   </node>
 
   <node if="$(var mission_manager)"
@@ -366,28 +383,13 @@
            value="$(var mission_home_position_tolerance_m)"/>
   </node>
 
-  <node if="$(var frame_anchor)"
-        pkg="defect_detection"
-        exec="frame_anchor_node"
-        name="digital_twin_frame_anchor"
-        output="screen">
-    <param name="map_frame" value="$(var navigation_target_frame)"/>
-    <param name="robot_world_frame" value="$(var robot_world_frame)"/>
-    <param name="base_frame" value="$(var navigation_base_frame)"/>
-    <param name="anchor_request_topic" value="$(var anchor_request_topic)"/>
-    <param name="scan_topic" value="$(var trimble_scan_topic)"/>
-    <param name="store_path" value="$(var anchor_store_path)"/>
-    <param name="auto_anchor_on_first_scan"
-           value="$(var auto_anchor_on_first_scan)"/>
-  </node>
-
   <node if="$(var infrastructure_planner)"
         pkg="defect_detection"
         exec="infrastructure_planner"
         name="infrastructure_inspection_planner"
         output="screen">
     <param name="enabled" value="true"/>
-    <param name="map_topic" value="$(var digital_twin_map_topic)"/>
+    <param name="map_topic" value="$(var occupancy_map_topic)"/>
     <param name="goal_topic" value="$(var infrastructure_goal_topic)"/>
     <param name="status_topic" value="$(var planner_status_topic)"/>
     <param name="target_frame" value="$(var navigation_target_frame)"/>
@@ -400,6 +402,12 @@
     <param name="travel_decay_m" value="$(var planner_travel_decay_m)"/>
     <param name="min_frontier_cluster_cells"
            value="$(var planner_min_frontier_cluster_cells)"/>
+    <param name="use_travel_distance"
+           value="$(var exploration_use_travel_distance)"/>
+    <param name="max_goal_travel_m"
+           value="$(var exploration_max_goal_travel_m)"/>
+    <param name="travel_grid_resolution_m"
+           value="$(var exploration_travel_grid_resolution_m)"/>
     <param name="allow_exploration_topic"
            value="$(var allow_exploration_topic)"/>
   </node>
@@ -409,7 +417,7 @@
         exec="scan_planner"
         name="scan_planner"
         output="screen">
-    <param name="map_topic" value="$(var digital_twin_map_topic)"/>
+    <param name="map_topic" value="$(var occupancy_map_topic)"/>
     <param name="goal_topic" value="$(var infrastructure_goal_topic)"/>
     <param name="status_topic" value="$(var planner_status_topic)"/>
     <param name="target_frame" value="$(var navigation_target_frame)"/>
@@ -424,9 +432,31 @@
     <param name="scan_complete_topic" value="$(var scan_complete_topic)"/>
     <param name="max_scan_stations" value="$(var scan_max_stations)"/>
     <param name="min_scan_separation_m" value="$(var scan_min_separation_m)"/>
+    <param name="min_scan_separation_floor_m"
+           value="$(var scan_min_separation_floor_m)"/>
     <param name="openness_radius_m" value="$(var scan_openness_radius_m)"/>
     <param name="min_openness" value="$(var scan_min_openness)"/>
     <param name="centrality_scale_m" value="$(var scan_centrality_scale_m)"/>
+    <param name="max_leg_travel_m" value="$(var scan_max_leg_travel_m)"/>
+    <param name="travel_grid_resolution_m"
+           value="$(var scan_travel_grid_resolution_m)"/>
+    <param name="landmark_range_m" value="$(var scan_landmark_range_m)"/>
+    <param name="landmark_ray_count" value="$(var scan_landmark_ray_count)"/>
+    <param name="min_shared_view_fraction"
+           value="$(var scan_min_shared_view_fraction)"/>
+    <param name="min_shared_landmark_extent_m"
+           value="$(var scan_min_shared_landmark_extent_m)"/>
+    <param name="min_shared_landmark_spread_m"
+           value="$(var scan_min_shared_landmark_spread_m)"/>
+    <param name="min_shared_bearing_sectors"
+           value="$(var scan_min_shared_bearing_sectors)"/>
+    <param name="landmark_sector_count"
+           value="$(var scan_landmark_sector_count)"/>
+    <param name="reference_scan_at_start"
+           value="$(var scan_reference_scan_at_start)"/>
+    <param name="candidate_spacing_m" value="$(var scan_candidate_spacing_m)"/>
+    <param name="max_station_candidates"
+           value="$(var scan_max_station_candidates)"/>
     <param name="leg_timeout_sec" value="$(var scan_leg_timeout_sec)"/>
     <param name="scan_timeout_sec" value="$(var scan_wait_timeout_sec)"/>
     <param name="scan_settle_sec" value="$(var scan_settle_sec)"/>
@@ -489,7 +519,6 @@
     <param name="inspection_goal_topic" value="$(var infrastructure_goal_topic)"/>
     <param name="navigation_status_topic"
            value="/infrastructure/navigation_status"/>
-    <param name="image_topic" value="$(var image_topic)"/>
     <param name="camera_preview_enabled"
            value="$(var trimble_camera_preview)"/>
     <param name="camera_preview_rate_hz"

@@ -1,0 +1,169 @@
+"""Occupancy-grid helpers shared by the frontier and scan planners.
+
+Both planners need the same thing: how far away is a cell *on foot*, going
+around obstacles through space we have actually observed to be free. A
+straight line is the wrong answer for a legged robot in a mapped site, and it
+is badly wrong when the sensor is short-range, because most of the map is
+unknown and a straight line happily crosses it.
+"""
+import heapq
+import math
+
+import numpy as np
+
+
+def coarsen(mask, factor):
+    """Block-reduce a boolean mask, keeping a block only if it is all True.
+
+    Used to shrink the free-space mask before a travel-distance search: 20 m
+    of Dijkstra over a 5 cm grid is a quarter-million cells, which is slow in
+    Python and far finer than a distance cap needs. Requiring the whole block
+    to be free is also the conservative choice - it keeps the path off cells
+    that only partly clear the robot.
+    """
+    if factor <= 1:
+        return mask
+    height, width = mask.shape
+    pad_y = (-height) % factor
+    pad_x = (-width) % factor
+    if pad_y or pad_x:
+        mask = np.pad(mask, ((0, pad_y), (0, pad_x)), constant_values=False)
+    blocks = mask.reshape(
+        mask.shape[0] // factor, factor, mask.shape[1] // factor, factor
+    )
+    return blocks.all(axis=(1, 3))
+
+
+def nearest_free_cell(free, cell, max_radius_cells):
+    """The closest free cell to ``cell``, searching outwards ring by ring.
+
+    The robot's own cell is often not marked free (it is standing there, so
+    the camera never saw the floor under it), which would otherwise leave a
+    travel search with nowhere to start.
+    """
+    height, width = free.shape
+    y, x = cell
+    for radius in range(max_radius_cells + 1):
+        best = None
+        best_distance = None
+        for dy in range(-radius, radius + 1):
+            for dx in range(-radius, radius + 1):
+                if max(abs(dy), abs(dx)) != radius:
+                    continue
+                ny, nx = y + dy, x + dx
+                if not (0 <= ny < height and 0 <= nx < width):
+                    continue
+                if not free[ny, nx]:
+                    continue
+                distance = dy * dy + dx * dx
+                if best_distance is None or distance < best_distance:
+                    best = (ny, nx)
+                    best_distance = distance
+        if best is not None:
+            return best
+    return None
+
+
+def free_space_distances(free, start_cell, resolution, max_distance_m):
+    """Walking distance from ``start_cell`` to every free cell, in metres.
+
+    An 8-connected Dijkstra over free space only, so the result is travel
+    distance around obstacles rather than a straight line through them, and
+    an unreachable cell stays at infinity. Expansion stops at
+    ``max_distance_m``, which is what keeps the search cheap.
+    """
+    height, width = free.shape
+    distances = np.full((height, width), np.inf)
+    start_y, start_x = start_cell
+    if not (0 <= start_y < height and 0 <= start_x < width):
+        return distances
+
+    straight = resolution
+    diagonal = resolution * math.sqrt(2.0)
+    neighbours = (
+        (-1, 0, straight), (1, 0, straight),
+        (0, -1, straight), (0, 1, straight),
+        (-1, -1, diagonal), (-1, 1, diagonal),
+        (1, -1, diagonal), (1, 1, diagonal),
+    )
+
+    distances[start_y, start_x] = 0.0
+    queue = [(0.0, start_y, start_x)]
+    while queue:
+        distance, y, x = heapq.heappop(queue)
+        if distance > distances[y, x] or distance >= max_distance_m:
+            continue
+        for dy, dx, step in neighbours:
+            ny, nx = y + dy, x + dx
+            if not (0 <= ny < height and 0 <= nx < width):
+                continue
+            if not free[ny, nx]:
+                continue
+            candidate = distance + step
+            if candidate <= max_distance_m and candidate < distances[ny, nx]:
+                distances[ny, nx] = candidate
+                heapq.heappush(queue, (candidate, ny, nx))
+    return distances
+
+
+def travel_distance_field(free, start_cell, resolution, max_distance_m,
+                          coarse_resolution, start_search_m=2.0):
+    """Walking distances on a coarsened copy of ``free``.
+
+    Returns ``(distances, factor)``: the distance array on the coarse grid,
+    and the block factor, so a caller can look a fine cell up with
+    ``distances[y // factor, x // factor]``. Returns ``(None, factor)`` when
+    there is no free space to start from.
+    """
+    factor = max(1, int(round(coarse_resolution / resolution)))
+    coarse = coarsen(free, factor)
+    coarse_resolution = resolution * factor
+    start = nearest_free_cell(
+        coarse,
+        (start_cell[0] // factor, start_cell[1] // factor),
+        max(1, int(round(start_search_m / coarse_resolution))),
+    )
+    if start is None:
+        return None, factor
+    return (
+        free_space_distances(coarse, start, coarse_resolution, max_distance_m),
+        factor,
+    )
+
+
+def lookup_travel_distances(distances, rows, cols, factor, radius=1):
+    """Travel distance to each of many fine-grid cells, vectorized.
+
+    Takes the best value in a small neighbourhood rather than each cell's own
+    block. That matters for anything sitting on the edge of observed space -
+    a frontier cell borders unknown space by definition, so its own coarse
+    block is never entirely free and would always read as unreachable, even
+    when the free cell right beside it is a short walk away.
+
+    ``rows`` and ``cols`` are fine-grid indices; the result is an array of
+    metres, infinite where nothing in the neighbourhood is reachable.
+    """
+    height, width = distances.shape
+    base_y = np.asarray(rows, dtype=np.int64) // factor
+    base_x = np.asarray(cols, dtype=np.int64) // factor
+    best = np.full(base_y.shape, np.inf)
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            y = base_y + dy
+            x = base_x + dx
+            inside = (y >= 0) & (y < height) & (x >= 0) & (x < width)
+            if not inside.any():
+                continue
+            candidate = np.full(base_y.shape, np.inf)
+            candidate[inside] = distances[y[inside], x[inside]]
+            best = np.minimum(best, candidate)
+    return best
+
+
+def lookup_travel_distance(distances, cell, factor, radius=1):
+    """Travel distance to a single fine-grid ``(row, col)`` cell."""
+    return float(
+        lookup_travel_distances(
+            distances, [cell[0]], [cell[1]], factor, radius
+        )[0]
+    )

@@ -20,10 +20,6 @@ setup(
             glob('launch/*')),
         (os.path.join('share', package_name, 'config'),
             glob('config/*')),
-        (os.path.join('share', package_name, 'models'),
-            glob('models/*')),
-        (os.path.join('share', package_name, 'worlds'),
-            glob('worlds/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -31,6 +27,7 @@ setup(
     maintainer_email='arunvaradarajan3@gmail.com',
     description='ROS 2 depth-camera mapping, frontier exploration, and scan-planning nodes.',
     license='Apache-2.0',
+    # Copyright (c) 2026 Texas Department of Transportation (TxDOT)
     extras_require={
         'test': [
             'pytest',
@@ -38,39 +35,24 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'image_publisher = defect_detection.spot_cam_loading.image_publisher:main',
-            'visualization_node = '
-            'defect_detection.defect_detection.visualization_node:main',
-            'trimble_scan_watcher = '
-            'defect_detection.digital_twin.trimble_scan_watcher:main',
+            'spot_depth_cloud = '
+            'defect_detection.field.spot_depth_cloud:main',
             'pointcloud_to_occupancy = '
-            'defect_detection.digital_twin.pointcloud_to_occupancy:main',
+            'defect_detection.field.pointcloud_to_occupancy:main',
             'trimble_windows_bridge = '
-            'defect_detection.digital_twin.trimble_windows_bridge:main',
-            'frame_anchor_node = '
-            'defect_detection.digital_twin.frame_anchor_node:main',
+            'defect_detection.field.trimble_windows_bridge:main',
             'infrastructure_planner = '
-            'defect_detection.digital_twin.infrastructure_planner:main',
+            'defect_detection.field.infrastructure_planner:main',
             'scan_planner = '
-            'defect_detection.digital_twin.scan_planner:main',
+            'defect_detection.field.scan_planner:main',
             'robot_goal_bridge = '
-            'defect_detection.digital_twin.robot_goal_bridge:main',
-            'depth_localization_bridge = '
-            'defect_detection.digital_twin.depth_localization_bridge:main',
+            'defect_detection.field.robot_goal_bridge:main',
             'spot_localization_bridge = '
-            'defect_detection.digital_twin.spot_localization_bridge:main',
+            'defect_detection.field.spot_localization_bridge:main',
             'navx_imu_bridge = '
-            'defect_detection.digital_twin.navx_imu_bridge:main',
+            'defect_detection.field.navx_imu_bridge:main',
             'mission_manager = '
-            'defect_detection.digital_twin.mission_manager:main',
-            'synthetic_field_node = '
-            'defect_detection.simulation.synthetic_field_node:main',
-            'sim_scan_node = '
-            'defect_detection.simulation.sim_scan_node:main',
-            'goal_driver_node = '
-            'defect_detection.simulation.goal_driver_node:main',
-            'virtual_site_node = '
-            'defect_detection.simulation.virtual_site_node:main',
+            'defect_detection.field.mission_manager:main',
         ],
     },
 )

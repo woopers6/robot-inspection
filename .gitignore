@@ -11,9 +11,8 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Field credentials and machine-specific paths
+# Field credentials
 /config/field.env
-/.runtime/
 
 # Editors and operating systems
 .idea/

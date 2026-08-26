@@ -2,15 +2,14 @@
 
 This is the Windows companion control app for the Jetson ROS pipeline. The
 Windows tablet or laptop runs Trimble Perspective and this Tkinter bridge app;
-the Jetson stays focused on ROS 2, OAK-D localization, AI detection, robot
-goals, and digital-twin processing.
+the Jetson stays focused on ROS 2, depth-camera localization, mapping, and
+robot goals.
 
 It provides:
 
 - A small interactive Tkinter UI.
 - One-button `Start` to SSH into the Jetson, build, and launch ROS.
-- One-button `Stop + Download Twin` to stop ROS and copy digital-twin outputs
-  back to the control host.
+- One-button `Stop Mission` to stop ROS on the Jetson.
 - HTTP endpoints the Jetson can call:
   - `POST /scan_request`
   - `POST /waypoint_arrived`
@@ -59,20 +58,18 @@ Configure:
   start on Wi-Fi.
 - `Jetson scan folder`: usually a network share such as
   `\\JETSON\trimble_scans` or a synced folder.
-- `Local twin folder`: where the app downloads digital-twin artifacts on stop.
 
 Press `Start` once. The app runs the default remote command:
 
 ```text
 cd ~/ros2_ws
-colcon build --symlink-install --packages-select defect_detection pointcloud_bridge
-TRIMBLE_WINDOWS_BRIDGE=true TRIMBLE_WINDOWS_URL=http://CONTROL_HOST_IP:8765 ./scripts/run_field.sh full
+colcon build --symlink-install --packages-select defect_detection
+TRIMBLE_WINDOWS_BRIDGE=true TRIMBLE_WINDOWS_URL=http://CONTROL_HOST_IP:8765 ./scripts/run_field.sh mission
 ```
 
-Press `Stop + Download Twin` to stop ROS and copy compact configured artifacts
-such as `/tmp/digital_twin_defects.yaml` back to Windows. Full raw scans should
-stay on the Windows/Perspective machine unless you deliberately add them to
-`Remote twin paths`.
+Press `Stop Mission` to stop ROS on the Jetson. Nothing is copied back: scans
+stay on the Trimble and the Perspective host, and mission artifacts stay on the
+Jetson.
 
 The scan phase is operator-paced. When the robot reaches a chosen vantage it
 parks in SCAN and waits: the Jetson requests a scan and the app shows/logs it,
@@ -88,7 +85,7 @@ Settings to restore that hands-off behaviour.
 Launch the Jetson bridge node with the control host address:
 
 ```bash
-ros2 launch pointcloud_bridge full_pipeline.launch.xml \
+ros2 launch defect_detection defect_detection.launch.xml \
   trimble_windows_bridge:=true \
   trimble_windows_url:=http://CONTROL_HOST_IP:8765
 ```

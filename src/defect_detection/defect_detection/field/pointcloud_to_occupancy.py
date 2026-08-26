@@ -40,12 +40,7 @@ def bresenham(x0, y0, x1, y1):
 
 
 class CloudSource:
-    """One sensor feeding the shared occupancy grid.
-
-    A long-range cloud source and the depth camera see the site very
-    differently, so each keeps its own height band, trusted range, and
-    decimation budget.
-    """
+    """The sensor feeding the occupancy grid, and its integration budget."""
 
     def __init__(
         self,
@@ -55,6 +50,7 @@ class CloudSource:
         max_z,
         max_range,
         max_points,
+        max_free_rays,
         sensor_frame,
         update_period,
     ):
@@ -64,6 +60,7 @@ class CloudSource:
         self.max_z = max_z
         self.max_range = max_range
         self.max_points = max_points
+        self.max_free_rays = max_free_rays
         self.sensor_frame = sensor_frame
         self.update_period = update_period
         self.last_update = 0.0
@@ -73,18 +70,16 @@ class CloudSource:
 
 
 class PointCloudToOccupancy(Node):
-    """Fuse every observing sensor into one accumulated occupancy grid.
+    """Accumulate Spot's depth cloud into one persistent occupancy grid.
 
-    The depth camera is the field sensor; an optional long-range cloud
-    source (used by the simulator and demo) can be fused alongside it. A
-    cell only stays unknown when no sensor has seen it, so the frontier
-    planner stops chasing blind spots instead of terrain.
+    A cell only stays unknown when nothing has ever seen it, so the frontier
+    planner chases real terrain instead of blind spots.
     """
 
     def __init__(self):
         super().__init__('pointcloud_to_occupancy')
 
-        self.declare_parameter('map_topic', '/digital_twin/map')
+        self.declare_parameter('map_topic', '/mapping/occupancy')
         self.declare_parameter('resolution', 0.10)
         self.declare_parameter('padding_m', 2.0)
         self.declare_parameter('target_frame', 'map')
@@ -98,28 +93,22 @@ class PointCloudToOccupancy(Node):
         self.declare_parameter('scan_origin_x', 0.0)
         self.declare_parameter('scan_origin_y', 0.0)
 
-        # Optional long-range cloud source: sparse, sees walls far away.
-        # The launch layer turns this off in the field (the depth camera is
-        # the only sensor) and on for the simulator and demo, which feed
-        # their world cloud in through it.
-        self.declare_parameter('cloud_enabled', True)
-        self.declare_parameter('cloud_topic', '/cloud/points')
-        self.declare_parameter('cloud_min_z', -0.25)
-        self.declare_parameter('cloud_max_z', 1.20)
-        self.declare_parameter('cloud_max_range_m', 40.0)
-        self.declare_parameter('cloud_max_points_per_update', 40000)
-        self.declare_parameter('cloud_sensor_frame', '')
-        self.declare_parameter('cloud_update_period_sec', 0.5)
-
-        # Depth camera: short range, dense. The field map's backbone.
-        self.declare_parameter('depth_enabled', True)
         self.declare_parameter('depth_topic', '/depth/points')
-        self.declare_parameter('depth_min_z', -0.25)
-        self.declare_parameter('depth_max_z', 1.20)
+        # A backstop, not the real height filter. The depth publisher gates
+        # obstacles against the ground plane it can measure per shot, which
+        # is the only way to keep low clutter without painting sloping
+        # ground as a wall. Setting a tight window here would silently undo
+        # that, so this only catches points that are obviously wrong.
+        self.declare_parameter('depth_min_z', -2.0)
+        self.declare_parameter('depth_max_z', 3.0)
         # Beyond a few metres stereo depth is too noisy to write free
         # space with, so returns past this range are dropped.
         self.declare_parameter('depth_max_range_m', 5.0)
         self.declare_parameter('depth_max_points_per_update', 20000)
+        # Each free ray costs a raytrace, and in the open they outnumber
+        # the obstacle returns many times over. They get their own budget so
+        # a field full of clearing cannot crowd out the few real obstacles.
+        self.declare_parameter('depth_max_free_rays_per_update', 4000)
         self.declare_parameter('depth_sensor_frame', '')
         self.declare_parameter('depth_update_period_sec', 0.5)
 
@@ -166,38 +155,22 @@ class PointCloudToOccupancy(Node):
         self.grid_min_y = 0.0
 
         self.publisher = self.create_publisher(OccupancyGrid, map_topic, 1)
-        self.sources = []
-        for name in ('cloud', 'depth'):
-            source = self.build_source(name)
-            if source is None:
-                continue
-            self.sources.append(source)
-            self.create_subscription(
-                PointCloud2,
-                source.topic,
-                self.make_callback(source),
-                qos_profile_sensor_data,
-            )
-
-        if not self.sources:
-            self.get_logger().warning(
-                'No cloud sources are enabled; the occupancy map will stay empty'
-            )
+        self.source = self.build_source('depth')
+        self.create_subscription(
+            PointCloud2,
+            self.source.topic,
+            self.cloud_callback,
+            qos_profile_sensor_data,
+        )
         self.get_logger().info(
-            'Building occupancy grid '
-            f'{map_topic} from: '
-            + ', '.join(
-                f'{source.name} ({source.topic}, <={source.max_range:.0f}m)'
-                for source in self.sources
-            )
+            f'Building occupancy grid {map_topic} from {self.source.topic} '
+            f'(<={self.source.max_range:.1f}m)'
         )
 
     def build_source(self, name):
         def value(suffix):
             return self.get_parameter(f'{name}_{suffix}').get_parameter_value()
 
-        if not value('enabled').bool_value:
-            return None
         max_z = value('max_z').double_value
         min_z = value('min_z').double_value
         if max_z <= min_z:
@@ -207,6 +180,11 @@ class PointCloudToOccupancy(Node):
             raise ValueError(
                 f'{name}_max_points_per_update must be greater than zero'
             )
+        max_free_rays = value('max_free_rays_per_update').integer_value
+        if max_free_rays <= 0:
+            raise ValueError(
+                f'{name}_max_free_rays_per_update must be greater than zero'
+            )
         return CloudSource(
             name=name,
             topic=value('topic').string_value,
@@ -214,16 +192,12 @@ class PointCloudToOccupancy(Node):
             max_z=max_z,
             max_range=value('max_range_m').double_value,
             max_points=max_points,
+            max_free_rays=max_free_rays,
             # An empty sensor frame means "raytrace from the robot body",
             # which is right for a sensor mounted over the body centre.
             sensor_frame=value('sensor_frame').string_value or self.base_frame,
             update_period=value('update_period_sec').double_value,
         )
-
-    def make_callback(self, source):
-        def callback(cloud):
-            self.cloud_callback(source, cloud)
-        return callback
 
     # ---- grid management ----------------------------------------------
 
@@ -291,7 +265,8 @@ class PointCloudToOccupancy(Node):
 
     # ---- integration ---------------------------------------------------
 
-    def scan_origin(self, source):
+    def scan_origin(self):
+        source = self.source
         if not self.use_tf_scan_origin:
             return self.scan_origin_x, self.scan_origin_y
         try:
@@ -304,47 +279,86 @@ class PointCloudToOccupancy(Node):
         except TransformException as error:
             self.get_logger().warning(
                 f'Cannot locate {source.sensor_frame} in {self.target_frame} '
-                f'for the {source.name} raytrace origin: {error}',
+                'for the raytrace origin: ' + str(error),
                 throttle_duration_sec=10.0,
             )
             return None
         translation = transform.transform.translation
         return translation.x, translation.y
 
-    def filter_points(self, source, points, origin_x, origin_y):
-        z_mask = (points[:, 2] >= source.min_z) & (points[:, 2] <= source.max_z)
+    def filter_points(self, points, origin_x, origin_y, budget):
+        source = self.source
         distance = np.hypot(points[:, 0] - origin_x, points[:, 1] - origin_y)
-        points = points[z_mask & (distance <= source.max_range)]
-        if len(points) <= source.max_points:
+        points = points[distance <= source.max_range]
+        if len(points) <= budget:
             return points
         # Uniform stride preserves the spatial spread of the scan; taking
         # the first N returns would map only one slice of the field of view.
-        stride = int(np.ceil(len(points) / source.max_points))
+        stride = int(np.ceil(len(points) / budget))
         return points[::stride]
 
-    def cloud_callback(self, source, cloud):
+    def split_cloud(self, cloud):
+        """Separate obstacle returns from no-return free rays.
+
+        A sensor that can say "this ray reached its range limit and saw
+        nothing" publishes a ``ray`` field: 0 for something it saw, 1 for a
+        ray that saw nothing. That distinction is what makes open ground
+        mappable - without it, an empty field produces no points, so no rays
+        are traced, so no cell is ever marked free and the map stays
+        unknown everywhere. A cloud with no ``ray`` field is all obstacles,
+        which is the right reading of a sensor that cannot tell us.
+        """
+        try:
+            data = point_cloud2.read_points_numpy(
+                cloud,
+                field_names=('x', 'y', 'z', 'ray'),
+                skip_nans=True,
+            )
+        except Exception:
+            points = point_cloud2.read_points_numpy(
+                cloud,
+                field_names=('x', 'y', 'z'),
+                skip_nans=True,
+            )
+            points = np.asarray(points, dtype=np.float64).reshape((-1, 3))
+            return points, np.zeros((0, 3), dtype=np.float64)
+
+        data = np.asarray(data, dtype=np.float64).reshape((-1, 4))
+        is_free = data[:, 3] > 0.5
+        return data[~is_free, :3], data[is_free, :3]
+
+    def cloud_callback(self, cloud):
+        source = self.source
         now = time.monotonic()
         if not source.due(now):
             return
 
-        points = point_cloud2.read_points_numpy(
-            cloud,
-            field_names=('x', 'y', 'z'),
-            skip_nans=True,
-        )
-        points = np.asarray(points, dtype=np.float64).reshape((-1, 3))
-        if points.size == 0:
+        points, free_ends = self.split_cloud(cloud)
+        if points.size == 0 and free_ends.size == 0:
             return
 
-        origin = self.scan_origin(source)
+        origin = self.scan_origin()
         if origin is None:
             return
         origin_x, origin_y = origin
 
-        obstacles = self.filter_points(source, points, origin_x, origin_y)
-        if len(obstacles) == 0:
+        # The height band applies to obstacles only. A free ray's endpoint
+        # is wherever the ray left the band or ran out of range, so judging
+        # it by the same z window would throw away most of the clearing.
+        if points.size:
+            in_band = (
+                (points[:, 2] >= source.min_z) & (points[:, 2] <= source.max_z)
+            )
+            points = points[in_band]
+        obstacles = self.filter_points(
+            points, origin_x, origin_y, source.max_points
+        )
+        free_ends = self.filter_points(
+            free_ends, origin_x, origin_y, source.max_free_rays
+        )
+        if len(obstacles) == 0 and len(free_ends) == 0:
             self.get_logger().warning(
-                f'No {source.name} points remained after map filtering',
+                'No depth points remained after map filtering',
                 throttle_duration_sec=10.0,
             )
             return
@@ -353,15 +367,19 @@ class PointCloudToOccupancy(Node):
         if not self.accumulate:
             self.grid = None
 
-        self.integrate(obstacles, origin_x, origin_y)
-        self.publish_map(cloud.header.stamp, source, len(obstacles))
+        self.integrate(obstacles, free_ends, origin_x, origin_y)
+        self.publish_map(
+            cloud.header.stamp, len(obstacles), len(free_ends)
+        )
 
-    def integrate(self, obstacles, origin_x, origin_y):
+    def integrate(self, obstacles, free_ends, origin_x, origin_y):
+        extent = [point for point in (obstacles, free_ends) if len(point)]
+        span = np.vstack(extent)
         self.ensure_bounds(
-            min(float(np.min(obstacles[:, 0])), origin_x),
-            min(float(np.min(obstacles[:, 1])), origin_y),
-            max(float(np.max(obstacles[:, 0])), origin_x),
-            max(float(np.max(obstacles[:, 1])), origin_y),
+            min(float(np.min(span[:, 0])), origin_x),
+            min(float(np.min(span[:, 1])), origin_y),
+            max(float(np.max(span[:, 0])), origin_x),
+            max(float(np.max(span[:, 1])), origin_y),
         )
 
         origin_cell = self.world_to_cell(origin_x, origin_y)
@@ -370,25 +388,36 @@ class PointCloudToOccupancy(Node):
             end_cell = self.world_to_cell(point[0], point[1])
             if not self.cell_in_bounds(end_cell):
                 continue
-            for cell in bresenham(
-                origin_cell[0],
-                origin_cell[1],
-                end_cell[0],
-                end_cell[1],
-            ):
-                if not self.cell_in_bounds(cell):
-                    break
-                # Never punch a hole through an obstacle another sensor -
-                # or an earlier observation - already reported. A depth
-                # ray skimming a wall must not erase that wall.
-                if self.grid[cell[1], cell[0]] != OCCUPIED:
-                    self.grid[cell[1], cell[0]] = FREE
+            self.trace_free(origin_cell, end_cell)
             occupied_cells.add(end_cell)
+
+        # Rays that saw nothing clear their whole length and terminate in
+        # nothing: the far end is the edge of what was sensed, not a wall.
+        for point in free_ends:
+            end_cell = self.world_to_cell(point[0], point[1])
+            if not self.cell_in_bounds(end_cell):
+                continue
+            self.trace_free(origin_cell, end_cell)
 
         for x, y in occupied_cells:
             self.grid[y, x] = OCCUPIED
 
-    def publish_map(self, stamp, source, point_count):
+    def trace_free(self, origin_cell, end_cell):
+        for cell in bresenham(
+            origin_cell[0],
+            origin_cell[1],
+            end_cell[0],
+            end_cell[1],
+        ):
+            if not self.cell_in_bounds(cell):
+                break
+            # Never punch a hole through an obstacle another sensor - or an
+            # earlier observation - already reported. A depth ray skimming a
+            # wall must not erase that wall.
+            if self.grid[cell[1], cell[0]] != OCCUPIED:
+                self.grid[cell[1], cell[0]] = FREE
+
+    def publish_map(self, stamp, point_count, free_ray_count=0):
         height, width = self.grid.shape
         message = OccupancyGrid()
         message.header.stamp = stamp
@@ -403,7 +432,7 @@ class PointCloudToOccupancy(Node):
         self.publisher.publish(message)
         self.get_logger().info(
             f'Published occupancy grid {width}x{height} after {point_count} '
-            f'{source.name} points',
+            f'depth points and {free_ray_count} free rays',
             throttle_duration_sec=5.0,
         )
 
