@@ -118,7 +118,7 @@ inside it.
 
 ```bash
 cd ~
-git clone https://github.com/arunvaradarajan8/robot-inspection.git ros2_ws
+git clone https://github.com/arunvaradarajan8/AutonomousInfrastructureInspection.git ros2_ws
 cd ros2_ws
 ```
 
@@ -320,10 +320,10 @@ The bridge app is part of the same project, so you need the code here too. Two
 easy ways:
 
 - **Easiest:** on the GitHub page, click the green **Code ▸ Download ZIP**, then
-  unzip it (e.g. to `C:\robot-inspection`).
+  unzip it (e.g. to `C:\inspection`).
 - **Or with Git:** install [Git for Windows](https://git-scm.com/download/win),
   then in a folder run
-  `git clone https://github.com/arunvaradarajan8/robot-inspection.git`.
+  `git clone https://github.com/arunvaradarajan8/AutonomousInfrastructureInspection.git`.
 
 ### 2.1 Prerequisites
 
