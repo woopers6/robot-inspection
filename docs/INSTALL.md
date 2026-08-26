@@ -11,19 +11,23 @@ so you know it worked before moving on.
 
 A robot (Boston Dynamics **Spot**) walks around a site, builds a map with its
 own built‑in depth cameras, drives itself to the best spots, and takes 3D laser
-scans with a **Trimble X7** scanner. You supervise it from a laptop.
+scans with a **Trimble X7** scanner. You supervise it from Windows.
 
-It runs on **two computers**, and there's a good reason for the split:
+There are always **two jobs** on the Windows side, and they sit on different
+Wi‑Fi networks:
 
-| | **Jetson** (rides on Spot) | **Windows laptop** (you hold it) |
-|---|---|---|
-| Runs | The robot brain: mapping, planning, driving Spot | Trimble **Perspective** + a small "bridge" app |
-| Talks to | Spot — which is also the depth sensor | The Trimble X7 scanner, and the Jetson |
-| Why it exists | It's the autonomy computer, on the robot | **Perspective only runs on Windows** — that's the whole reason there are two computers |
+| | **Jetson** (rides on Spot) | **Scanner console** | **Robot console** |
+|---|---|---|---|
+| Runs | mapping, planning, driving Spot | Trimble **Perspective** | the **bridge app** |
+| Talks to | Spot, over the payload port | the **X7**, over its own Wi‑Fi | the **Jetson**, over Spot's Wi‑Fi |
 
-The laptop does **no** mapping or driving. It's just the scanner's remote and
-your console. If it drops offline mid-mission, the robot keeps mapping and
-walking — it just can't take scans until it's back.
+**You can do those two jobs on one machine or on two** — that is
+[Option A vs Option B](#part-3--connect-the-network) in Part 3, and it is the
+one real choice in this guide. Nothing else changes between them.
+
+Neither console does any mapping or driving. If one drops offline mid‑mission
+the robot keeps mapping and walking — it just can't take a scan until it's
+back.
 
 ---
 
@@ -33,11 +37,16 @@ walking — it just can't take scans until it's back.
 - Spot robot, powered, with its tablet controller.
 - An **NVIDIA Jetson Orin** (Nano/NX/AGX) mounted on Spot as a payload.
 - A **Trimble X7** scanner (with its tripod).
-- A **Windows laptop** with Trimble **Perspective** installed.
-- A **USB Wi‑Fi adapter** for the laptop, so it can be on the scanner's Wi‑Fi
-  *and* Spot's Wi‑Fi at the same time. One radio cannot do both, and
-  Perspective needs the scanner's. No separate field router is needed —
-  **Spot's own access point is the field network.**
+- Windows, for the scanner console and the robot console. **Either:**
+  - **Option A** — one Windows laptop or tablet, plus a **USB Wi‑Fi adapter**,
+    so it can be on the scanner's Wi‑Fi *and* Spot's Wi‑Fi at once; or
+  - **Option B** — **two Windows tablets**, one on each Wi‑Fi, no adapter.
+
+  A single radio cannot be on two Wi‑Fi networks at once, so it is one machine
+  with two radios or two machines with one each. Part 3 covers both. No field
+  router is needed either way — **Spot's own access point is the network.**
+- Trimble **Perspective**, installed on whichever machine holds the scanner
+  console.
 
 **Accounts / software you need:**
 - The **GitHub repository** (this project). If it's private, make sure your
@@ -48,8 +57,9 @@ walking — it just can't take scans until it's back.
 
 **Roughly how it goes (about half a day the first time):**
 1. **Jetson** — download the code and install the robot software (most of the work).
-2. **Windows laptop** — download the code and install the bridge app.
-3. **Network** — the Jetson is wired to Spot; the laptop joins Spot's Wi‑Fi.
+2. **Robot console** — download the code and install the bridge app.
+3. **Network** — the Jetson is wired to Spot; the robot console joins Spot's
+   Wi‑Fi. This is where you choose Option A or Option B.
 4. **First run** — test with no hardware, then a supervised real mission.
 
 > **Tip:** do Part 3 (network) early. It is the part most likely to surprise
@@ -61,11 +71,11 @@ walking — it just can't take scans until it's back.
 
 This is the most common source of confusion, so keep it straight:
 
-> **The entire robot pipeline — ROS, mapping, planning, Spot, the camera — runs
-> on the JETSON. The Windows laptop runs ONLY the scanner console (Trimble
-> Perspective + the bridge app). No part of the ROS pipeline runs on Windows.**
+> **The entire robot pipeline — ROS, mapping, planning, Spot, the cameras —
+> runs on the JETSON. Windows runs ONLY the consoles (Trimble Perspective and
+> the bridge app). No part of the ROS pipeline runs on Windows.**
 
-| Software | **Jetson** (Ubuntu, on Spot) | **Windows laptop** |
+| Software | **Jetson** (Ubuntu, on Spot) | **Windows** |
 |---|:---:|:---:|
 | ROS 2 Jazzy (+ `ros-jazzy-*` packages) | ✅ | ❌ |
 | Python mapping libs (`numpy`, `opencv-python`, `pyyaml`) | ✅ | ❌ |
@@ -261,7 +271,7 @@ red `Failed` lines.
 ### 1.8 Configure your site settings
 
 **What this is:** one file holds all your site‑specific values (Spot's password,
-the laptop's address, etc.). Copy the template and edit it:
+the robot console's address, etc.). Copy the template and edit it:
 
 ```bash
 cd ~/ros2_ws
@@ -271,7 +281,8 @@ nano config/field.env            # or any editor
 
 At minimum, set:
 - `SPOT_IP`, `SPOT_USERNAME`, `SPOT_PASSWORD` — how to reach and log into Spot.
-- `TRIMBLE_WINDOWS_URL` — the laptop on Spot's Wi‑Fi, e.g. `http://192.168.80.20:8765`
+- `TRIMBLE_WINDOWS_URL` — the robot console on Spot's Wi‑Fi, e.g.
+  `http://192.168.80.20:8765`
   (you'll finalize this in Part 3).
 
 Everything else has a working default. There is no camera driver to point at:
@@ -297,13 +308,13 @@ Spot answers:
 
 ---
 
-## Part 2 — Set up the Windows laptop (the scanner console)
+## Part 2 — Set up the robot console (the bridge app)
 
 This machine runs Trimble Perspective (which you already have) plus our small
 **bridge app** — and **nothing from Part 1**: no ROS, no Spot SDK, no camera
 driver, no `colcon build`. Just Perspective, Python 3.12, and the bridge.
 
-### 2.0 Get the code onto the laptop
+### 2.0 Get the code onto the robot console
 
 The bridge app is part of the same project, so you need the code here too. Two
 easy ways:
@@ -346,10 +357,11 @@ In the app's **Settings** tab:
 | `jetson_user` | your Jetson login name |
 | `jetson_workspace` | `~/ros2_ws` |
 | `jetson_mode` | `mission` |
-| `windows_advertise_host` | the laptop's address on Spot's Wi‑Fi, e.g. `192.168.80.20` |
-| `export_dir` | Perspective's scan export folder |
+| `windows_advertise_host` | this machine's address on Spot's Wi‑Fi, e.g. `192.168.80.20` |
 | `mission_output_dir` | where the final E57 file is saved |
 | `auto_transfer` | **off** — scans stay on the scanner's SD card |
+| `export_dir` | **Option A only** — Perspective's scan export folder. Leave it alone in Option B; this machine cannot see the scanner tablet's disk. |
+| `perspective_exe` | **Option A only** — lets the app launch Perspective. Blank in Option B. |
 
 ### 2.4 Open the Windows firewall
 
@@ -365,41 +377,92 @@ New-NetFirewallRule -DisplayName "Trimble Bridge" -Direction Inbound `
 ## Part 3 — Connect the network
 
 **Spot is the network.** There is no field router. The Jetson is wired into
-Spot's payload port, the laptop joins Spot's own Wi‑Fi access point, and Spot
-sits in the middle.
-
-```text
-[ X7 ] ~~scanner Wi-Fi~~ [ Laptop ] ~~Spot's Wi-Fi~~ [ Spot ] --payload port-- [ Jetson ]
-                          built-in    192.168.80.x   .80.3 / .50.3   wired      192.168.50.x
-                            radio      USB dongle
-```
+Spot's payload port, and the robot console joins Spot's own Wi‑Fi AP.
 
 Three networks that must not overlap, and none of them is a router you own:
 
 | Link | Network | Address |
 |---|---|---|
 | Spot ↔ Jetson | Spot's payload port, **wired** | robot `192.168.50.3`, Jetson `192.168.50.x` |
-| Spot ↔ laptop | Spot's own Wi‑Fi AP | robot `192.168.80.3`, laptop `192.168.80.x` |
-| laptop ↔ X7 | the scanner's own Wi‑Fi | whatever Perspective already uses |
+| Spot ↔ robot console | Spot's own Wi‑Fi AP | robot `192.168.80.3`, console `192.168.80.x` |
+| scanner console ↔ X7 | the scanner's own Wi‑Fi | whatever Perspective already uses |
 
-The laptop still needs **two radios**: built‑in on the X7 (leave Perspective
-exactly as it works today), USB dongle on Spot's AP.
+A single Wi‑Fi radio cannot sit on two of those at once, so pick one of these.
 
-**What talks to what:**
+### Option A — one machine, two radios
+
+One Windows laptop or tablet does both jobs. Its built‑in radio stays on the
+X7 (leave Perspective exactly as it works today) and a **USB Wi‑Fi adapter**
+joins Spot's AP.
+
+```text
+[ X7 ] ~~scanner Wi-Fi~~ [ Windows ] ~~Spot's Wi-Fi~~ [ Spot ] --wired-- [ Jetson ]
+                          built-in     192.168.80.x    .80.3/.50.3       192.168.50.x
+                           + dongle
+```
+
+- One screen, one machine to carry and charge.
+- The bridge app can see Perspective's export folder, so the optional
+  `advance_on_file_export` and `auto_transfer` features work, and the
+  **Launch Perspective** button works.
+- Needs a USB adapter Windows is happy to run alongside the built‑in radio.
+
+### Option B — two Windows tablets, no adapter
+
+Two tablets, one radio each, one job each. Nothing to plug in.
+
+```text
+[ X7 ] ~~scanner Wi-Fi~~ [ Tablet A: Perspective ]
+
+                         [ Tablet B: bridge app ] ~~Spot's Wi-Fi~~ [ Spot ] --wired-- [ Jetson ]
+                              192.168.80.x                          .80.3/.50.3       192.168.50.x
+```
+
+- **Tablet A — scanner console.** Trimble Perspective only. Joins the X7's
+  Wi‑Fi. Install nothing from this project on it.
+- **Tablet B — robot console.** The bridge app only. Joins Spot's Wi‑Fi. This
+  is the machine Part 2 sets up, and the one the Jetson talks to.
+
+The two tablets **cannot see each other** — they are on different networks with
+nothing between them. That is fine, because in the normal operator‑paced flow
+the bridge app needs nothing from Perspective while the mission runs: tablet B
+says a scan is wanted, you take it in Perspective on tablet A, then you press
+**Next scan location** on tablet B. *You* are the link between them.
+
+What you give up by splitting:
+
+- **Leave `export_dir` blank / ignore it**, and leave `advance_on_file_export`
+  and `auto_transfer` **off**. Tablet B cannot see tablet A's disk, so folder
+  watching has nothing to watch. (Both are off by default anyway.)
+- **Leave `perspective_exe` blank.** The Launch Perspective button would have
+  nothing to launch on tablet B.
+- **The final E57** lives on tablet A. Copy it across on a USB stick before
+  using **Upload E57 + Finish** on tablet B, or just file it by hand and press
+  Finish.
+
+### Which to pick
+
+Take **Option B if you already have two Windows tablets** — one radio doing one
+job each is less to go wrong in a field, and neither tablet needs a driver you
+had to source. Take **Option A** if you would rather carry one machine, watch
+one screen, or you want the export‑folder automation.
+
+**What talks to what** (identical either way):
 
 | From → To | Port | Purpose |
 |---|---|---|
 | Jetson → Spot | 443 | robot pose, depth images, motion (Spot SDK) |
-| Jetson → laptop | 8765 | asks for scans, checks status |
-| laptop → Jetson | 22 (SSH) | starts/stops the robot software |
+| Jetson → robot console | 8765 | asks for scans, checks status |
+| robot console → Jetson | 22 (SSH) | starts/stops the robot software |
 
 ### 3.1 Check that Spot bridges its two networks
 
-Everything above depends on one thing: whether Spot forwards traffic between
-the Wi‑Fi clients and the payload port. **Test this before you rely on it** —
-it takes two minutes and decides which of the two setups below you need.
+Both options depend on one thing: whether Spot forwards traffic between its
+Wi‑Fi clients and the payload port. **Test this before you rely on it** — it
+takes two minutes and it applies to Option A and Option B alike.
 
-Join the laptop's dongle to Spot's Wi‑Fi, then:
+Put the robot console on Spot's Wi‑Fi (the dongle in Option A, tablet B in
+Option B), then:
 
 ```powershell
 ping 192.168.50.3                  # the robot, on its payload network
@@ -407,20 +470,19 @@ ping <jetson-payload-ip>           # the Jetson
 ssh <user>@<jetson-payload-ip> "echo ok"
 ```
 
-**If those succeed** — you are done. Use the Jetson's payload address
-everywhere (`jetson_host` in the bridge app), and the laptop's Spot‑Wi‑Fi
-address for `windows_advertise_host` / `TRIMBLE_WINDOWS_URL`. Nothing else to
-build.
+**If those succeed** — you are done. Use the Jetson's payload address for
+`jetson_host` in the bridge app, and the robot console's Spot‑Wi‑Fi address for
+`windows_advertise_host` / `TRIMBLE_WINDOWS_URL`. Nothing else to build.
 
 **If the pings fail**, Spot is not routing between the two, and you have two
 options:
 
-- **Add a route on the laptop**, pointing the payload subnet at Spot:
+- **Add a route on the robot console**, pointing the payload subnet at Spot:
   ```powershell
   route -p add 192.168.50.0 mask 255.255.255.0 192.168.80.3
   ```
   Re‑run the test. If it still fails, Spot itself is not forwarding and no
-  route on the laptop will change that.
+  route on the console will change that.
 - **Register the bridge as a Spot payload service.** This is Boston Dynamics'
   supported answer and it does not depend on routing at all: a payload
   registers a gRPC service with Spot's directory
@@ -428,7 +490,7 @@ options:
   it *through the robot* on port 443, with Spot doing the authentication.
   It is more work — the bridge speaks HTTP today, and SSH cannot be proxied
   this way, so `Start Mission` would have to become a command the Jetson pulls
-  during its existing poll rather than something the laptop pushes over SSH.
+  during its existing poll rather than one the console pushes over SSH.
 
 Set the **same `ROS_DOMAIN_ID`** (default `42`) on the Jetson. Only the Jetson
 runs ROS, so DDS never leaves it.
@@ -436,18 +498,18 @@ runs ROS, so DDS never leaves it.
 **✅ Success check — both directions, before the robot leaves the bench:**
 ```bash
 # On the Jetson
-curl http://<laptop-spot-wifi-ip>:8765/status
+curl http://<robot-console-ip>:8765/status
 ```
 ```powershell
-# On the laptop
+# On the robot console
 ssh <user>@<jetson-payload-ip> "echo ok"
 ```
 The `curl` returns JSON; the `ssh` prints `ok`.
 
 > **Why not a travel router?** It works, but it is one more thing to carry,
-> charge, mount and configure, and it puts a hop between two machines that are
-> both already attached to Spot. Spot's AP reaches as far as you should be
-> letting the robot walk from the operator anyway.
+> charge, mount and configure, and it puts a hop between two machines already
+> attached to Spot. Spot's AP reaches as far as you should be letting the robot
+> walk from the operator anyway.
 
 ---
 
@@ -513,13 +575,13 @@ it names the missing piece.
 
 **The robot never moves to the next scan spot** — that's *expected*. It waits
 for you to press **"Next scan location"** in the bridge app. If pressing it does
-nothing, the Jetson can't reach the laptop: on the Jetson, check
-`curl http://<laptop-ip>:8765/status` returns JSON with a `scans_completed`
+nothing, the Jetson can't reach the robot console: on the Jetson, check
+`curl http://<robot-console-ip>:8765/status` returns JSON with a `scans_completed`
 number. If that fails, revisit Part 3 (network) and the firewall (2.4).
 
-**Jetson can't reach the laptop, or the laptop can't SSH the Jetson** — almost
+**Jetson can't reach the robot console, or it can't SSH the Jetson** — almost
 always Spot not bridging its two networks. Re‑run the check in Part 3.1: from
-the laptop, `ping 192.168.50.3` proves you can see the payload network at all.
+the console, `ping 192.168.50.3` proves you can see the payload network at all.
 
 **The map stays empty / the robot never picks a goal on an open site** —
 check `SPOT_DEPTH_PUBLISH_FREE_RAYS=true` in `field.env`. Turning it off means

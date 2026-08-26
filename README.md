@@ -176,11 +176,13 @@ of them is driving at a time.
 
 ## Windows console
 
-Trimble Perspective only runs on Windows, which is why there are two machines.
-**Spot is the link between them** — the Jetson is wired to its payload port,
-the laptop joins Spot's own Wi-Fi, and there is no field router. The laptop
-needs a second radio (a USB dongle) because its built-in one stays on the X7's
-access point for Perspective. See [docs/INSTALL.md](docs/INSTALL.md) Part 3.
+Trimble Perspective only runs on Windows. There are two Windows jobs — the
+**scanner console** (Perspective, on the X7's Wi-Fi) and the **robot console**
+(the bridge app, on Spot's Wi-Fi) — and one radio cannot be on both networks.
+So either one machine with a USB Wi-Fi dongle, or two Windows tablets with one
+job each. **Spot is the link to the robot** either way: the Jetson is wired to
+its payload port and there is no field router. See
+[docs/INSTALL.md](docs/INSTALL.md) Part 3 for both options.
 
 Install Python 3.12, then:
 
