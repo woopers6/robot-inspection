@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+from pathlib import Path
 import json
 import math
 import os
@@ -42,6 +44,27 @@ def compose_body_goal_in_spot_frame(spot_x, spot_y, spot_yaw, dx, dy, dyaw):
     return goal_x, goal_y, normalize_angle(spot_yaw + dyaw)
 
 
+def travel_from_command(spot_x, spot_y, spot_yaw, goal_x, goal_y, goal_heading):
+    """How far and how much the robot would turn to carry out a command."""
+    distance = math.hypot(goal_x - spot_x, goal_y - spot_y)
+    turn = abs(normalize_angle(goal_heading - spot_yaw))
+    return distance, turn
+
+
+def estimated_travel_sec(distance, turn, walk_speed, turn_speed, ceiling):
+    """How long a withheld walk would plausibly have taken.
+
+    Pacing a recorded run at roughly robot speed is the point of recording
+    it: it keeps the scan gate, the Trimble round trip and the mission
+    timeouts under the same timing pressure they meet in the field. The
+    ceiling is the arrival timeout, so a recorded leg can never outlast the
+    one it stands in for.
+    """
+    walking = distance / walk_speed if walk_speed else 0.0
+    turning = turn / turn_speed if turn_speed else 0.0
+    return max(1.0, min(walking + turning, ceiling))
+
+
 class RobotGoalBridge(Node):
 
     def __init__(self):
@@ -70,6 +93,12 @@ class RobotGoalBridge(Node):
         self.declare_parameter('arrival_check_period_sec', 0.25)
         self.declare_parameter('http_timeout_sec', 3.0)
         self.declare_parameter('dry_run_arrival_delay_sec', 3.0)
+        self.declare_parameter(
+            'record_journal_path',
+            '/tmp/mission_motion_journal.jsonl',
+        )
+        self.declare_parameter('record_walk_speed_mps', 0.5)
+        self.declare_parameter('record_turn_speed_radps', 0.5)
 
         goal_topic = self.get_parameter(
             'goal_topic'
@@ -140,6 +169,22 @@ class RobotGoalBridge(Node):
         self.dry_run_arrival_delay = self.get_parameter(
             'dry_run_arrival_delay_sec'
         ).get_parameter_value().double_value
+        self.record_journal_path = self.get_parameter(
+            'record_journal_path'
+        ).get_parameter_value().string_value
+        self.record_walk_speed = self.get_parameter(
+            'record_walk_speed_mps'
+        ).get_parameter_value().double_value
+        self.record_turn_speed = self.get_parameter(
+            'record_turn_speed_radps'
+        ).get_parameter_value().double_value
+
+        # Record-only: talk to Spot for real -- authenticate, sync clocks,
+        # read its snapshot, do the full goal maths -- and then stop short of
+        # every call that can move a leg. No lease is ever taken, which is
+        # what makes this safe rather than merely careful: without a lease
+        # Spot's firmware rejects motion commands outright.
+        self.record_only = self.backend == 'spot_sdk_record'
 
         self.arrival_publisher = self.create_publisher(
             String,
@@ -161,6 +206,8 @@ class RobotGoalBridge(Node):
         self.arrival_stable_since = None
         self.arrival_timer = None
         self.dry_run_timer = None
+        self.record_timer = None
+        self.record_seq = 0
         self.spot = None
         self.spot_command_client = None
         self.spot_state_client = None
@@ -169,6 +216,20 @@ class RobotGoalBridge(Node):
         self.get_logger().info(
             f'Robot goal bridge listening on {goal_topic}; backend={self.backend}'
         )
+        if self.record_only:
+            self.get_logger().warning(
+                'RECORD-ONLY: Spot will not be leased, powered, stood or '
+                'commanded. Every goal is written to '
+                f'{self.record_journal_path} instead of being walked.'
+            )
+            self.append_journal({
+                'event': 'run_start',
+                'time': utc_now(),
+                'command_frame': self.spot_command_frame,
+                'spot_ip': self.spot_ip,
+                'walk_speed_mps': self.record_walk_speed,
+                'turn_speed_radps': self.record_turn_speed,
+            })
 
     def goal_callback(self, goal):
         if self.active_goal is not None:
@@ -186,7 +247,7 @@ class RobotGoalBridge(Node):
             self.send_nav2_goal(goal)
         elif self.backend == 'http':
             self.send_http_goal(goal)
-        elif self.backend == 'spot_sdk':
+        elif self.backend in ('spot_sdk', 'spot_sdk_record'):
             self.send_spot_sdk_goal(goal)
         else:
             self.get_logger().warning(
@@ -260,6 +321,9 @@ class RobotGoalBridge(Node):
         try:
             self.ensure_spot_connected()
             goal_x, goal_y, goal_heading = self.spot_goal_coordinates(goal)
+            if self.record_only:
+                self.record_withheld_command(goal, goal_x, goal_y, goal_heading)
+                return
             command_id = self.command_spot_to_goal(goal_x, goal_y, goal_heading)
             self.wait_for_spot_goal(command_id)
         except Exception as error:
@@ -401,23 +465,25 @@ class RobotGoalBridge(Node):
         return command_id
 
     def ensure_spot_connected(self):
-        if self.spot_command_client is not None:
+        if self.spot is not None:
             return
         if not self.spot_ip:
             raise RuntimeError('spot_ip is not configured')
 
         try:
             import bosdyn.client
-            from bosdyn.client.lease import LeaseClient, LeaseKeepAlive
-            from bosdyn.client.robot_command import (
-                RobotCommandClient,
-                blocking_stand,
-            )
             from bosdyn.client.robot_state import RobotStateClient
+            if not self.record_only:
+                from bosdyn.client.lease import LeaseClient, LeaseKeepAlive
+                from bosdyn.client.robot_command import (
+                    RobotCommandClient,
+                    blocking_stand,
+                )
         except ImportError as error:
             raise RuntimeError(
                 'bosdyn-client is not installed. Install requirements-field.txt '
-                'on the Jetson before using ROBOT_GOAL_BACKEND=spot_sdk.'
+                'on the Jetson before using ROBOT_GOAL_BACKEND=spot_sdk or '
+                'spot_sdk_record (which is what `run_field.sh test` uses).'
             ) from error
 
         username = self.spot_username or os.environ.get('BOSDYN_CLIENT_USERNAME')
@@ -434,6 +500,23 @@ class RobotGoalBridge(Node):
         self.spot.authenticate(username, password)
         self.spot.time_sync.wait_for_sync()
 
+        # Read-only: used once per command to express a body-relative goal
+        # in Spot's frame. Never feeds localization or the map.
+        self.spot_state_client = self.spot.ensure_client(
+            RobotStateClient.default_service_name
+        )
+
+        if self.record_only:
+            # Stop here. Authentication, clock sync and the state client are
+            # everything the recording needs, and none of them can move the
+            # robot. The lease, the motor power and the command client are
+            # deliberately never created.
+            self.publish_status(
+                f'connected to Spot at {self.spot_ip} in RECORD-ONLY mode: '
+                'no lease taken, so no motion command can be accepted'
+            )
+            return
+
         lease_client = self.spot.ensure_client(LeaseClient.default_service_name)
         self.spot_lease_keepalive = LeaseKeepAlive(
             lease_client,
@@ -442,11 +525,6 @@ class RobotGoalBridge(Node):
         )
         self.spot_command_client = self.spot.ensure_client(
             RobotCommandClient.default_service_name
-        )
-        # Read-only: used once per command to express a body-relative goal
-        # in Spot's frame. Never feeds localization or the map.
-        self.spot_state_client = self.spot.ensure_client(
-            RobotStateClient.default_service_name
         )
 
         if self.spot_auto_power_on:
@@ -476,13 +554,101 @@ class RobotGoalBridge(Node):
         )
         self.confirm_arrival_or_finish(f'spot sdk trajectory completed: {result}')
 
+    def record_withheld_command(self, goal, goal_x, goal_y, goal_heading):
+        """Write down the motion command, then decline to send it.
+
+        Everything up to this point ran exactly as it would on a live run:
+        the goal came off the same topic, the same frame maths turned it into
+        Spot's dialect, and Spot's own snapshot said where the body is. The
+        only difference is that the command is journalled instead of walked,
+        and arrival is then declared on the clock -- the robot has not moved,
+        so TF can never confirm it.
+        """
+        spot_x, spot_y, spot_yaw = self.spot_body_se2()
+        distance, turn = travel_from_command(
+            spot_x, spot_y, spot_yaw, goal_x, goal_y, goal_heading,
+        )
+        travel_sec = estimated_travel_sec(
+            distance,
+            turn,
+            self.record_walk_speed,
+            self.record_turn_speed,
+            self.spot_arrival_timeout,
+        )
+
+        self.record_seq += 1
+        self.append_journal({
+            'event': 'withheld_command',
+            'seq': self.record_seq,
+            'time': utc_now(),
+            'goal_frame': goal.header.frame_id,
+            'goal': {
+                'x': goal.pose.position.x,
+                'y': goal.pose.position.y,
+                'yaw': yaw_from_quaternion(goal.pose.orientation),
+            },
+            'command_frame': self.spot_command_frame,
+            'would_command': {
+                'goal_x': goal_x,
+                'goal_y': goal_y,
+                'goal_heading': goal_heading,
+                'end_time_secs_from_now': self.spot_goal_duration,
+            },
+            'spot_body_now': {'x': spot_x, 'y': spot_y, 'yaw': spot_yaw},
+            'would_travel': {
+                'distance_m': distance,
+                'turn_rad': turn,
+                'estimated_sec': travel_sec,
+            },
+            'withheld': ['lease', 'power_on', 'stand', 'robot_command'],
+        })
+        self.publish_status(
+            f'WOULD WALK {distance:.2f} m and turn {turn:.2f} rad to '
+            f'{self.spot_command_frame} x={goal_x:.2f}, y={goal_y:.2f}, '
+            f'yaw={goal_heading:.2f} (recorded, not sent)'
+        )
+        self.record_timer = self.create_timer(
+            travel_sec,
+            self.record_arrived,
+        )
+
+    def record_arrived(self):
+        if self.record_timer is not None:
+            self.record_timer.cancel()
+            self.record_timer = None
+        if self.active_goal is None:
+            return
+        self.append_journal({
+            'event': 'assumed_arrival',
+            'seq': self.record_seq,
+            'time': utc_now(),
+        })
+        self.finish_goal(
+            'recorded walk elapsed; arrival assumed (the robot did not move)'
+        )
+
+    def append_journal(self, entry):
+        if not self.record_journal_path:
+            return
+        try:
+            path = Path(self.record_journal_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('a', encoding='utf-8') as handle:
+                handle.write(json.dumps(entry) + '\n')
+        except OSError as error:
+            self.get_logger().warning(
+                f'could not write the motion journal: {error}'
+            )
+
     def dry_run_arrived(self):
         if self.active_goal is None:
             return
         if self.dry_run_timer is not None:
             self.dry_run_timer.cancel()
             self.dry_run_timer = None
-        self.confirm_arrival_or_finish('dry-run command elapsed')
+        # Not confirm_arrival_or_finish: no command was sent, so the robot is
+        # exactly where it was and the TF check could only ever time out.
+        self.finish_goal('dry-run command elapsed; arrival assumed')
 
     def confirm_arrival_or_finish(self, detail):
         if self.arrival_check_source != 'tf':
@@ -578,10 +744,23 @@ class RobotGoalBridge(Node):
         self.get_logger().info(message)
 
     def destroy_node(self):
+        if self.record_timer is not None:
+            self.record_timer.cancel()
+            self.record_timer = None
+        if self.record_only:
+            self.append_journal({
+                'event': 'run_end',
+                'time': utc_now(),
+                'withheld_commands': self.record_seq,
+            })
         if self.spot_lease_keepalive is not None:
             self.spot_lease_keepalive.shutdown()
             self.spot_lease_keepalive = None
         super().destroy_node()
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
 def yaw_from_quaternion(rotation):

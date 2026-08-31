@@ -118,7 +118,7 @@ inside it.
 
 ```bash
 cd ~
-git clone https://github.com/arunvaradarajan8/AutonomousInfrastructureInspection.git ros2_ws
+git clone https://github.com/arunvaradarajan8/TxDOTAutonomousInfrastructureInspection.git ros2_ws
 cd ros2_ws
 ```
 
@@ -296,15 +296,19 @@ ros2 topic hz /depth/points
 
 ### 1.9 Check the install
 
-There is no simulator to rehearse against — the depth cameras are Spot's own,
-so the robot is the test rig. Power Spot on, put it on the payload network, and
-run the preflight, which checks the Spot SDK and whether
-You can also run the built‑in preflight, which checks the Spot SDK and whether
-Spot answers:
+There is no simulator — the depth cameras are Spot's own, so the robot is the
+test rig. Power Spot on and put it on the payload network, then work outward
+from the cheapest check:
 
 ```bash
-./scripts/field_preflight.sh mission
+./scripts/field_preflight.sh mission   # SDK installed? Spot answering?
+./scripts/run_field.sh test            # the whole pipeline, robot stays put
 ```
+
+`test` mode is the rehearsal that the missing simulator would have given you.
+It connects to Spot for real and runs the entire mission, but writes every
+motion command to a journal instead of sending it — no lease is taken, so
+Spot cannot move. See [§4.0](#40-rehearse-indoors--test-mode).
 
 ---
 
@@ -323,7 +327,7 @@ easy ways:
   unzip it (e.g. to `C:\inspection`).
 - **Or with Git:** install [Git for Windows](https://git-scm.com/download/win),
   then in a folder run
-  `git clone https://github.com/arunvaradarajan8/AutonomousInfrastructureInspection.git`.
+  `git clone https://github.com/arunvaradarajan8/TxDOTAutonomousInfrastructureInspection.git`.
 
 ### 2.1 Prerequisites
 
@@ -515,15 +519,58 @@ The `curl` returns JSON; the `ssh` prints `ok`.
 
 ## Part 4 — Your first mission
 
-**Always do a supervised, no‑motion run first.**
+**Work up to autonomy in three steps: rehearse, then walk it yourself, then
+let it drive.** Do not skip to the end.
 
-1. **Laptop:** open Perspective, then start the bridge app.
+### 4.0 Rehearse indoors — `test` mode
+
+Before you take anything to a site, run the whole thing with Spot standing
+still:
+
+```bash
+./scripts/run_field.sh test
+```
+
+This is the full mission — real Spot connection, real depth cameras, real map,
+real planners — with only the last step withheld. Every motion command is
+written to a journal instead of being sent:
+
+```bash
+ros2 topic echo /infrastructure/navigation_status   # "WOULD WALK 5.6 m ..."
+jq . /tmp/mission_motion_journal.jsonl              # afterwards
+```
+
+**Spot cannot move in this mode.** The software never takes a lease, and
+without a lease Spot's firmware refuses motion commands — so this is a
+property of the robot, not a promise from the code. It does not stand up or
+power on its motors either.
+
+What this catches, on a bench, in minutes: wrong credentials, an unsynced
+clock, a camera that isn't streaming, a map that comes out mirrored, a planner
+that proposes nonsense, a Trimble console that can't be reached. All the
+things that are miserable to debug in a field.
+
+Three things to know:
+
+- The robot never moves, so **the map only grows from where you parked it**.
+  Park it somewhere with something to see.
+- Mission‑end conditions that depend on travel (`MISSION_MAX_EXCURSION_M`)
+  never trip. Set `MISSION_MAX_STATIONS` to a small number so the run ends,
+  or just Ctrl‑C when you've seen enough.
+- The scan phase is real. If `TRIMBLE_WINDOWS_BRIDGE=true`, the X7 **will be
+  told to scan**, from wherever it happens to be standing. Set it to `false`
+  if you only want to rehearse the robot half.
+
+### 4.1 Walk it yourself
+
+1. **Robot console:** open Perspective, then start the bridge app.
 2. **Jetson:** run the mission with **motion turned off**:
    ```bash
    ROBOT_GOAL_BRIDGE=false ./scripts/run_field.sh mission
    ```
    The software plans and *suggests* where to go but **does not drive Spot**.
-   Walk Spot yourself with the tablet and watch the map fill in.
+   Walk Spot yourself with the tablet and watch the map fill in. Unlike `test`
+   mode, the robot really moves and the map really grows — you are the legs.
 3. **Confirm the pieces are alive:**
    ```bash
    ros2 topic hz /depth/points          # camera is feeding the map
@@ -547,7 +594,10 @@ The `curl` returns JSON; the `ssh` prints `ok`.
 ## Everyday use (after it's all installed)
 
 ```bash
-# real mission, no driving (supervised):
+# rehearsal: the whole pipeline, robot stays put, commands are journalled:
+./scripts/run_field.sh test
+
+# real mission, no driving (you walk Spot with the tablet):
 ROBOT_GOAL_BRIDGE=false ./scripts/run_field.sh mission
 
 # real mission, autonomous driving (E-Stop in hand):
@@ -557,6 +607,10 @@ ROBOT_GOAL_BRIDGE=true ROBOT_GOAL_BACKEND=spot_sdk ./scripts/run_field.sh missio
 The only other mode is `./scripts/run_field.sh bench`: brings up the robot link
 and the Trimble console with no mapping, planning or mission, for checking the
 wiring. Run `./scripts/run_field.sh --help` for the details.
+
+`test` mode ignores whatever `ROBOT_GOAL_BRIDGE` and `ROBOT_GOAL_BACKEND` say
+in `config/field.env` and forces the recording backend, so a rehearsal cannot
+turn into a real run by leftover config.
 
 ---
 

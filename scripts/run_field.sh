@@ -2,24 +2,31 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 [mission|bench]"
+  echo "Usage: $0 [mission|test|bench]"
   echo
   echo "  mission   The field pipeline: Spot's own five stereo depth cameras"
   echo "            build the map, the planner explores frontiers to map a"
   echo "            bounded radius, the scan planner picks the best vantages"
   echo "            and triggers the Trimble X7 there, and the robot walks"
   echo "            back to its start pose before waiting for the E57."
+  echo "  test      The whole mission with the legs left out. Spot is"
+  echo "            connected for real and its cameras build a real map, but"
+  echo "            every motion command is written to a journal instead of"
+  echo "            being sent. No lease is taken, so the robot cannot move."
   echo "  bench     Reduced bringup: no map, no planners, no mission. For"
   echo "            checking the robot link and the Trimble console."
   echo
-  echo "Motion stays off until ROBOT_GOAL_BRIDGE=true in config/field.env."
+  echo "Motion stays off until ROBOT_GOAL_BRIDGE=true in config/field.env,"
+  echo "and test mode keeps it off whatever config/field.env says."
   exit 2
 }
 
 MODE="mission"
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    mission|bench) MODE="$1"; shift ;;
+    mission|test|bench) MODE="$1"; shift ;;
+    # Older names for the recorded rehearsal.
+    dry|dryrun|dry-run|rehearse) MODE="test"; shift ;;
     # Older names for the one field pipeline.
     coverage|onboard|full|transport) MODE="mission"; shift ;;
     -h|--help) usage ;;
@@ -72,7 +79,7 @@ infrastructure_planner="${INFRASTRUCTURE_PLANNER:-false}"
 scan_planner="${SCAN_PLANNER:-false}"
 robot_world_frame="${ROBOT_WORLD_FRAME:-vision}"
 fused_localization="${FUSED_LOCALIZATION:-false}"
-if [[ "${MODE}" == "mission" ]]; then
+if [[ "${MODE}" == "mission" || "${MODE}" == "test" ]]; then
   # The field pipeline. Spot's own five stereo depth cameras are the only
   # sensor that builds the occupancy map, and localization is Spot's
   # drift-corrected 'vision' frame, which is its own visual odometry. Spot's
@@ -100,6 +107,24 @@ else
   scan_planner=false
   mission_manager=false
   ROBOT_GOAL_BRIDGE=false
+fi
+
+if [[ "${MODE}" == "test" ]]; then
+  # A rehearsal: everything above is the real mission -- Spot's five depth
+  # cameras, the real map, the real planners -- and only the last step is
+  # withheld. The goal bridge is forced ON so the goal maths actually runs
+  # against Spot's live snapshot, and forced onto the recording backend so
+  # what comes out is a journal line rather than a walk. Both are forced,
+  # not defaulted, because field.env holds the mission's settings and would
+  # otherwise turn a rehearsal back into a real one.
+  ROBOT_GOAL_BRIDGE=true
+  ROBOT_GOAL_BACKEND=spot_sdk_record
+  # Standing and powering on are motion too. The recording backend returns
+  # before it could reach either, so these are belt and braces -- but a
+  # reader asking "can this move the robot?" should find no in every place
+  # they look.
+  SPOT_AUTO_POWER_ON=false
+  SPOT_STAND_BEFORE_MOVE=false
 fi
 
 # Fused localization: an EKF blends Spot's vision pose with the navX IMU.
@@ -144,7 +169,8 @@ FORWARD=(
   spot_command_frame spot_goal_duration_sec spot_arrival_timeout_sec
   spot_auto_power_on spot_stand_before_move arrival_check_source
   arrival_base_frame arrival_position_tolerance_m arrival_yaw_tolerance_rad
-  arrival_stable_sec
+  arrival_stable_sec robot_goal_journal_path record_walk_speed_mps
+  record_turn_speed_radps
 )
 
 ARGS=()

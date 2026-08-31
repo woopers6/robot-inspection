@@ -7,6 +7,7 @@ built, triggers a Trimble X7 scan at each, and walks back to where it started.
 ```bash
 cp config/field.env.example config/field.env   # set SPOT_IP + credentials
 ./scripts/run_field.sh mission                 # the field pipeline
+./scripts/run_field.sh test                    # same, but the robot never moves
 ./scripts/run_field.sh bench                   # reduced bringup, no mapping
 ```
 
@@ -160,6 +161,49 @@ export or a timer unless you set `SCAN_WAIT_TIMEOUT_SEC` above zero.
 Three nodes publish `/infrastructure/inspection_goal`;
 `/mission/allow_exploration` and `/mission/start_scanning` guarantee only one
 of them is driving at a time.
+
+## Test runs
+
+`./scripts/run_field.sh test` is the mission with the legs left out. It is the
+same bringup as `mission` — Spot is connected for real, its five depth cameras
+build a real map, the planners pick real frontiers and real scan vantages —
+and only the last step is withheld. Instead of walking, each motion command is
+written to a journal:
+
+```jsonc
+{"event": "withheld_command", "seq": 3,
+ "goal_frame": "vision", "goal": {"x": 6.4, "y": -2.1, "yaw": 0.9},
+ "command_frame": "vision",
+ "would_command": {"goal_x": 6.4, "goal_y": -2.1, "goal_heading": 0.9},
+ "spot_body_now": {"x": 1.0, "y": -0.5, "yaw": 0.2},
+ "would_travel": {"distance_m": 5.6, "turn_rad": 0.7, "estimated_sec": 12.6},
+ "withheld": ["lease", "power_on", "stand", "robot_command"]}
+```
+
+`would_command` is the exact SE2 trajectory Spot would have been sent, after
+the same frame maths a real run does, checked against Spot's own live snapshot
+of where its body is. So a test run exercises the whole chain a field run
+depends on — credentials, clock sync, all five cameras, the map, the planners,
+the frame conversion, the Trimble round trip — and stops one call short.
+
+**What makes it safe is that no lease is ever taken.** Without a lease Spot's
+firmware rejects motion commands outright, so this is a structural guarantee
+rather than a promise not to call the wrong function. Standing and powering on
+are motion too, and are skipped for the same reason.
+
+The robot does not move, so nothing can confirm arrival by TF. Each leg
+instead ends on the clock, paced by `RECORD_WALK_SPEED_MPS` and
+`RECORD_TURN_SPEED_RADPS`, which keeps the scan gate and the mission timeouts
+under roughly the pressure they meet in the field. Two consequences worth
+knowing: the map only ever grows from where you parked, and the mission-end
+conditions that depend on travel (`MISSION_MAX_EXCURSION_M`) never trip — set
+`MISSION_MAX_STATIONS` to end a test run.
+
+```bash
+./scripts/run_field.sh test
+ros2 topic echo /infrastructure/navigation_status   # WOULD WALK ... live
+jq . /tmp/mission_motion_journal.jsonl              # afterwards
+```
 
 ## Checking it works
 

@@ -205,7 +205,17 @@
   <arg name="mission_scanning_timeout_sec" default="0.0"/>
   <arg name="robot_goal_bridge" default="false"
        description="Send inspection goals to a robot backend."/>
+  <!-- dry_run (nothing is contacted) | spot_sdk (walks the robot) |
+       spot_sdk_record (connects to Spot for real, then journals every
+       motion command instead of sending it) | nav2 | http -->
   <arg name="robot_goal_backend" default="dry_run"/>
+  <arg name="robot_goal_journal_path"
+       default="/tmp/mission_motion_journal.jsonl"
+       description="Where spot_sdk_record writes the commands it withheld."/>
+  <!-- Roughly how fast Spot walks and turns, used only to pace a recorded
+       run so it meets the same timeouts a real one does. -->
+  <arg name="record_walk_speed_mps" default="0.5"/>
+  <arg name="record_turn_speed_radps" default="0.5"/>
   <arg name="spot_command_url" default=""/>
   <arg name="spot_ip" default=""/>
   <arg name="spot_username" default=""/>
@@ -505,6 +515,10 @@
     <param name="arrival_yaw_tolerance_rad"
            value="$(var arrival_yaw_tolerance_rad)"/>
     <param name="arrival_stable_sec" value="$(var arrival_stable_sec)"/>
+    <param name="record_journal_path" value="$(var robot_goal_journal_path)"/>
+    <param name="record_walk_speed_mps" value="$(var record_walk_speed_mps)"/>
+    <param name="record_turn_speed_radps"
+           value="$(var record_turn_speed_radps)"/>
   </node>
 
   <node if="$(var trimble_windows_bridge)"

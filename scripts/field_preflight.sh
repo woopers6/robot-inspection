@@ -72,7 +72,14 @@ if [[ "${TRIMBLE_WINDOWS_BRIDGE:-false}" == "true" ]]; then
   fi
 fi
 
-if [[ "${ROBOT_GOAL_BRIDGE:-false}" == "true" ]]; then
+if [[ "${MODE}" == "test" ]]; then
+  printf 'OK:   test mode: no lease is taken, so Spot cannot be commanded\n'
+  printf '      to move. Motion goals go to %s\n' \
+    "${ROBOT_GOAL_JOURNAL_PATH:-/tmp/mission_motion_journal.jsonl}"
+  printf '      The robot still needs room around it: the cameras only see\n'
+  printf '      what is in front of them, so park it where the map is worth\n'
+  printf '      building.\n'
+elif [[ "${ROBOT_GOAL_BRIDGE:-false}" == "true" ]]; then
   printf 'WARN: motion is ENABLED (ROBOT_GOAL_BRIDGE=true). Keep the e-stop\n'
   printf '      in hand and a spotter on the robot.\n'
 fi
