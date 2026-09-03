@@ -39,6 +39,8 @@ setup(
             'defect_detection.field.spot_depth_cloud:main',
             'pointcloud_to_occupancy = '
             'defect_detection.field.pointcloud_to_occupancy:main',
+            'cloud_recorder = '
+            'defect_detection.field.cloud_recorder:main',
             'trimble_windows_bridge = '
             'defect_detection.field.trimble_windows_bridge:main',
             'infrastructure_planner = '

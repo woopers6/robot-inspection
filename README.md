@@ -205,6 +205,32 @@ ros2 topic echo /infrastructure/navigation_status   # WOULD WALK ... live
 jq . /tmp/mission_motion_journal.jsonl              # afterwards
 ```
 
+## Replaying a run
+
+Every mission and test run records what the cameras saw to
+`~/inspection_sessions/<timestamp>/`, sparsely — a voxel-filtered cloud per
+frame plus the robot's pose. It is the only record of the depth data: the
+occupancy map is a 2D flattening of it, and the mission summary is a few poses.
+
+```bash
+python3 tools/replay/replay.py ~/inspection_sessions/session_20260903_141500 --info
+```
+
+Three ways to look at one, for three different jobs:
+
+```bash
+--ply site.ply     # one merged cloud for CloudCompare, MeshLab, Blender
+--still shot.png   # a top-down figure: what was seen, where the robot walked
+--frames out/      # a PNG per frame, so the map filling in becomes a video
+```
+
+`--color camera` instead of the default height colouring is the extrinsics
+check as a picture: five contiguous wedges forming a ring means the extrinsics
+are right.
+
+The tools need only numpy (and matplotlib for the images) — no ROS, no Spot
+SDK — so a session copies off the Jetson and opens on any laptop.
+
 ## Checking it works
 
 - **Extrinsics.** Every point is tagged with the camera that saw it. Colour

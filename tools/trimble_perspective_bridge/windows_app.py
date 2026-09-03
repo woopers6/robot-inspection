@@ -251,7 +251,7 @@ def dashboard_html():
           <dt>Pending Scan</dt><dd id="pending">-</dd>
           <dt>Last Transfer</dt><dd id="transfer">-</dd>
           <dt>Last Request</dt><dd id="request">-</dd>
-          <dt>Windows Bridge</dt><dd>http://127.0.0.1:8765</dd>
+          <dt>Windows Bridge</dt><dd id="bridge-url">-</dd>
         </dl>
       </section>
     </div>
@@ -284,6 +284,7 @@ def dashboard_html():
         document.getElementById('pending').textContent = data.pending_scan ? 'Yes' : 'No';
         document.getElementById('transfer').textContent = text(data.last_transferred);
         document.getElementById('request').textContent = text(data.last_scan_request);
+        document.getElementById('bridge-url').textContent = text(data.bridge_url);
         const log = document.getElementById('log');
         log.innerHTML = (data.recent_events || []).map(e => `<div class="event">${e}</div>`).join('');
         log.scrollTop = log.scrollHeight;
@@ -308,8 +309,15 @@ class BridgeServer(ThreadingHTTPServer):
 
 class BridgeHandler(BaseHTTPRequestHandler):
 
+    # The dashboard polls /status once a second, so logging every request
+    # buries the events that matter under hundreds of identical lines.
+    QUIET_PATHS = ('/status', '/health', '/', '/favicon.ico')
+
     def log_message(self, fmt, *args):
-        self.server.app.log(f'HTTP: {fmt % args}')
+        line = fmt % args
+        if any(f' {path} ' in line for path in self.QUIET_PATHS):
+            return
+        self.server.app.log(f'HTTP: {line}')
 
     def do_GET(self):
         if self.path in {'/', '/dashboard'}:
@@ -383,8 +391,12 @@ class TrimblePerspectiveBridgeApp:
         'listen_host': '0.0.0.0',
         'windows_advertise_host': '',
         'listen_port': 8765,
-        'jetson_host': 'jetson.local',
-        'jetson_user': 'avaradar',
+        # Blank on purpose. A plausible-looking default here reads as a
+        # working value and sends the operator chasing a password failure
+        # when the real problem is the username. Both are filled in during
+        # INSTALL Part 3 step 7, from `whoami` on the Jetson.
+        'jetson_host': '',
+        'jetson_user': '',
         'jetson_workspace': '~/ros2_ws',
         'jetson_mode': 'mission',
         'ssh_command': 'ssh',
@@ -652,10 +664,11 @@ class TrimblePerspectiveBridgeApp:
         )
 
         self.add_entry(form, 'listen_host', 'Listen host')
-        self.add_entry(form, 'windows_advertise_host', 'Windows IP for Jetson')
+        self.add_entry(form, 'windows_advertise_host',
+                       'Windows IP for Jetson (required - ipconfig)')
         self.add_entry(form, 'listen_port', 'Listen port')
-        self.add_entry(form, 'jetson_host', 'Jetson host/IP')
-        self.add_entry(form, 'jetson_user', 'Jetson SSH user')
+        self.add_entry(form, 'jetson_host', 'Jetson host/IP (e.g. 192.168.50.5)')
+        self.add_entry(form, 'jetson_user', 'Jetson SSH user (whoami on the Jetson)')
         self.add_entry(form, 'jetson_workspace', 'Jetson workspace')
         self.add_entry(form, 'jetson_mode', 'Jetson mode')
         self.add_entry(form, 'ssh_command', 'SSH command')
@@ -1014,7 +1027,7 @@ class TrimblePerspectiveBridgeApp:
             f'TRIMBLE_REFERENCE_SCAN_ON_START=true '
             f'./scripts/run_field.sh {values["jetson_mode"]}'
         )
-        return self.ssh_command(remote)
+        return self.ssh_command(remote, interactive=True)
 
     def remote_stop_command(self):
         configured = self.config.get('remote_stop_command', '').strip()
@@ -1035,9 +1048,18 @@ class TrimblePerspectiveBridgeApp:
     def ssh_target(self):
         return f'{self.config["jetson_user"]}@{self.config["jetson_host"]}'
 
-    def ssh_command(self, remote_command):
+    def ssh_command(self, remote_command, interactive=False):
+        """Build an ssh invocation.
+
+        ``interactive`` adds -tt, which forces a pseudo-terminal on the
+        remote side. Without it colcon and the ROS launcher see a pipe,
+        switch to block buffering, and their output does not reach this
+        app until whole kilobytes have accumulated - which looks exactly
+        like a start that silently did nothing.
+        """
+        flags = ' -tt' if interactive else ''
         return (
-            f'{self.config["ssh_command"]} {self.ssh_target()} '
+            f'{self.config["ssh_command"]}{flags} {self.ssh_target()} '
             f'"{remote_command}"'
         )
 
@@ -1203,6 +1225,7 @@ class TrimblePerspectiveBridgeApp:
             'process_state': self.process_state,
             'process_detail': self.process_detail,
             'recent_events': self.recent_events[-80:],
+            'bridge_url': windows_http_url(self.config),
         }
 
     def set_state(self, state, detail=''):

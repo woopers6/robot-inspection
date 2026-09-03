@@ -68,6 +68,7 @@ cd "${WORKSPACE_ROOT}"
 
 "${WORKSPACE_ROOT}/scripts/field_preflight.sh" "${MODE}"
 
+cloud_recorder="${CLOUD_RECORDER:-false}"
 accumulate="${MAP_ACCUMULATE:-true}"
 use_tf_scan_origin="${MAP_USE_TF_SCAN_ORIGIN:-true}"
 spot_localization="${SPOT_LOCALIZATION:-false}"
@@ -96,6 +97,10 @@ if [[ "${MODE}" == "mission" || "${MODE}" == "test" ]]; then
   occupancy_map="${OCCUPANCY_MAP:-true}"
   infrastructure_planner="${INFRASTRUCTURE_PLANNER:-true}"
   scan_planner="${SCAN_PLANNER:-true}"
+  # On by default for a real run: it is the only record of what the cameras
+  # saw, it costs one voxel filter per frame, and a mission you cannot look
+  # at afterwards is a mission you cannot check.
+  cloud_recorder="${CLOUD_RECORDER:-true}"
 else
   # Bench forces the driving half OFF rather than defaulting it off.
   # field.env holds the mission's settings, and every value above is a
@@ -107,6 +112,7 @@ else
   scan_planner=false
   mission_manager=false
   ROBOT_GOAL_BRIDGE=false
+  cloud_recorder=false
 fi
 
 if [[ "${MODE}" == "test" ]]; then
@@ -170,7 +176,9 @@ FORWARD=(
   spot_auto_power_on spot_stand_before_move arrival_check_source
   arrival_base_frame arrival_position_tolerance_m arrival_yaw_tolerance_rad
   arrival_stable_sec robot_goal_journal_path record_walk_speed_mps
-  record_turn_speed_radps
+  record_turn_speed_radps record_output_root record_session_name
+  record_voxel_size_m record_max_points_per_frame record_every_n
+  record_free_rays record_autosave_every_frames record_max_session_megabytes
 )
 
 ARGS=()
@@ -195,6 +203,7 @@ ARGS+=(
   robot_world_frame:="${robot_world_frame}"
   fused_localization:="${fused_localization}"
   navx_imu:="${navx_imu}"
+  cloud_recorder:="${cloud_recorder}"
   rviz:="${ENABLE_RVIZ:-false}"
 )
 
