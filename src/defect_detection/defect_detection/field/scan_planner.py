@@ -982,7 +982,12 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        # rclpy's own SIGINT handler has usually shut the context down
+        # already, and calling shutdown twice raises - which made every
+        # clean Ctrl-C print a traceback and exit 1, so a normal stop was
+        # indistinguishable from a crash.
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

@@ -55,7 +55,16 @@
   <arg name="record_autosave_every_frames" default="200"/>
   <arg name="record_max_session_megabytes" default="2000.0"
        description="Stop recording rather than fill the Jetson's disk. A full disk stops ROS logging and the mission summary too, not just this node."/>
-  <arg name="navigation_target_frame" default="map"/>
+  <!-- The mission world frame. Spot's localization bridge is the only TF
+       broadcaster in the stack and it publishes robot_world_frame -> body,
+       so the frame every node resolves against has to BE that frame. It is
+       derived rather than defaulted for exactly that reason: set to a
+       literal 'map' with nothing publishing one, every node blocks forever
+       on a TF that never arrives, and the stack looks hung rather than
+       misconfigured. -->
+  <arg name="robot_world_frame" default="vision"
+       description="Spot's own visual odometry frame: drift-corrected, gravity-aligned, world-fixed."/>
+  <arg name="navigation_target_frame" default="$(var robot_world_frame)"/>
   <arg name="navigation_base_frame" default="body"/>
   <arg name="scan_complete_topic" default="/mission/scan_complete"
        description="Reported by the Windows bridge; the X7 keeps its scans on its own SD card, so nothing returns over ROS."/>
@@ -87,7 +96,6 @@
   <arg name="map_depth_sensor_frame" default=""/>
   <arg name="map_depth_update_period_sec" default="0.5"/>
   <arg name="waypoint_arrived_topic" default="/mission/waypoint_arrived"/>
-  <arg name="robot_world_frame" default="vision"/>
 
   <!-- Frontier explorer: drives the robot to map the site with the depth
        occupancy grid. Time-efficient cost/utility frontier selection,

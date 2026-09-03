@@ -6,7 +6,13 @@ import numpy as np
 import rclpy
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import (
+    DurabilityPolicy,
+    HistoryPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+    qos_profile_sensor_data,
+)
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -154,7 +160,22 @@ class PointCloudToOccupancy(Node):
         self.grid_min_x = 0.0
         self.grid_min_y = 0.0
 
-        self.publisher = self.create_publisher(OccupancyGrid, map_topic, 1)
+        # A map is state, not a stream: a subscriber that starts late - RViz,
+        # or a planner brought up after the mapper - must get the current map
+        # rather than wait for the next one. TRANSIENT_LOCAL is what the ROS
+        # map convention uses and what RViz's Map display requests; offering
+        # the default VOLATILE instead is a silent QoS mismatch, and the map
+        # simply never appears.
+        self.publisher = self.create_publisher(
+            OccupancyGrid,
+            map_topic,
+            QoSProfile(
+                depth=1,
+                history=HistoryPolicy.KEEP_LAST,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
+        )
         self.source = self.build_source('depth')
         self.create_subscription(
             PointCloud2,
@@ -446,7 +467,12 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        # rclpy's own SIGINT handler has usually shut the context down
+        # already, and calling shutdown twice raises - which made every
+        # clean Ctrl-C print a traceback and exit 1, so a normal stop was
+        # indistinguishable from a crash.
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
