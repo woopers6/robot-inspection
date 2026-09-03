@@ -341,8 +341,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.server.app.enqueue_process_status(body)
             self.send_json(202, {'accepted': True})
             return
-        if self.path == '/camera_frame':
-            self.server.app.enqueue_camera_frame(body)
             self.send_json(202, {'accepted': True})
             return
         if self.path == '/ui/start':
@@ -440,7 +438,6 @@ class TrimblePerspectiveBridgeApp:
         self.process_state = 'Idle'
         self.process_detail = 'Waiting for Start'
         self.recent_events = []
-        self.latest_camera_payload = None
 
         self.root = tk.Tk()
         self.root.title('TxDOT Inspection Console')
@@ -454,13 +451,8 @@ class TrimblePerspectiveBridgeApp:
         self.jetson_status_var = tk.StringVar(value='Waiting')
         self.trimble_status_var = tk.StringVar(value='Waiting')
         self.upload_status_var = tk.StringVar(value='Waiting')
-        self.camera_status_var = tk.StringVar(value='No camera frames yet')
-        self.detections_status_var = tk.StringVar(value='No detections yet')
         self.logo_image = None
-        self.camera_image = None
         self.logo_label = None
-        self.camera_label = None
-        self.detections_text = None
         self.server = None
         self.server_thread = None
         self.watch_thread = None
@@ -551,52 +543,6 @@ class TrimblePerspectiveBridgeApp:
         self.add_status_card(cards, 'Jetson / ROS2', self.jetson_status_var, 0)
         self.add_status_card(cards, 'Trimble X7', self.trimble_status_var, 1)
         self.add_status_card(cards, 'Scan Upload', self.upload_status_var, 2)
-
-        feed_row = ttk.Frame(mission_tab)
-        feed_row.pack(fill='x', pady=(0, 14))
-        feed_card = ttk.Frame(feed_row, style='Card.TFrame', padding=14)
-        feed_card.pack(side='left', fill='both', expand=True, padx=(0, 10))
-        ttk.Label(feed_card, text='CAMERA FEED', style='CardTitle.TLabel').pack(anchor='w')
-        self.camera_label = ttk.Label(
-            feed_card,
-            text='Waiting for Jetson camera preview',
-            background='#071524',
-            foreground='#dbeafe',
-            anchor='center',
-        )
-        self.camera_label.pack(fill='both', expand=True, pady=(8, 0), ipady=96)
-        ttk.Label(
-            feed_card,
-            textvariable=self.camera_status_var,
-            style='Detail.TLabel',
-        ).pack(anchor='w', pady=(8, 0))
-
-        detections_card = ttk.Frame(feed_row, style='Card.TFrame', padding=14)
-        detections_card.pack(side='left', fill='both', expand=True)
-        ttk.Label(
-            detections_card,
-            text='AI DETECTIONS',
-            style='CardTitle.TLabel',
-        ).pack(anchor='w')
-        ttk.Label(
-            detections_card,
-            textvariable=self.detections_status_var,
-            style='CardValue.TLabel',
-        ).pack(anchor='w', pady=(8, 8))
-        self.detections_text = tk.Text(
-            detections_card,
-            height=10,
-            wrap='word',
-            bg='#f8fafc',
-            fg='#17212f',
-            relief='flat',
-            padx=10,
-            pady=8,
-            font=('Consolas', 9),
-        )
-        self.detections_text.pack(fill='both', expand=True)
-        self.detections_text.insert('end', 'Waiting for detection messages from ROS2...')
-        self.detections_text.configure(state='disabled')
 
         actions = ttk.Frame(mission_tab)
         actions.pack(fill='x', pady=(0, 14))
@@ -900,9 +846,6 @@ class TrimblePerspectiveBridgeApp:
     def enqueue_process_status(self, payload):
         self.events.put(('process_status', payload))
 
-    def enqueue_camera_frame(self, payload):
-        self.events.put(('camera_frame', payload))
-
     def enqueue_ui_start(self):
         self.events.put(('ui_start', {}))
 
@@ -925,8 +868,6 @@ class TrimblePerspectiveBridgeApp:
                 self.handle_jetson_ready(payload)
             elif event == 'process_status':
                 self.handle_process_status(payload)
-            elif event == 'camera_frame':
-                self.handle_camera_frame(payload)
             elif event == 'scan_finished':
                 self.handle_scan_finished(payload)
             elif event == 'ui_start':
@@ -981,47 +922,6 @@ class TrimblePerspectiveBridgeApp:
         self.handle_scan_finished(
             {'reason': 'operator released the robot to the next scan location'}
         )
-
-    def handle_camera_frame(self, payload):
-        self.latest_camera_payload = payload
-        timestamp = payload.get('stamp') or time.strftime('%H:%M:%S')
-        detections = payload.get('detections') or []
-        self.camera_status_var.set(f'Last frame: {timestamp}')
-        if detections:
-            self.detections_status_var.set(f'{len(detections)} detection(s)')
-        else:
-            self.detections_status_var.set('No detections in latest frame')
-
-        image_data = payload.get('image_png_base64')
-        if image_data and self.camera_label is not None:
-            try:
-                self.camera_image = tk.PhotoImage(data=image_data, format='png')
-                self.camera_label.configure(image=self.camera_image, text='')
-            except Exception as error:
-                self.camera_label.configure(
-                    image='',
-                    text=f'Could not render camera frame: {error}',
-                )
-
-        if self.detections_text is not None:
-            lines = []
-            for index, detection in enumerate(detections, start=1):
-                label = detection.get('class_id', 'unknown')
-                confidence = float(detection.get('confidence', 0.0))
-                x = float(detection.get('x', 0.0))
-                y = float(detection.get('y', 0.0))
-                width = float(detection.get('width', 0.0))
-                height = float(detection.get('height', 0.0))
-                lines.append(
-                    f'{index:02d}. class={label} conf={confidence:.2f} '
-                    f'box=({x:.0f},{y:.0f},{width:.0f}x{height:.0f})'
-                )
-            if not lines:
-                lines = ['No current AI detections.']
-            self.detections_text.configure(state='normal')
-            self.detections_text.delete('1.0', 'end')
-            self.detections_text.insert('end', '\n'.join(lines))
-            self.detections_text.configure(state='disabled')
 
     def request_scan_button(self):
         self.handle_scan_request({'scan_type': 'manual', 'reason': 'button'})

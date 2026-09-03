@@ -34,7 +34,9 @@ back.
 ## Before you begin
 
 **Hardware you need:**
-- Spot robot, powered, with its tablet controller.
+- Spot robot, powered, with its tablet controller. **The tablet holds the
+  E‑Stop and must stay on and connected for the whole mission** — nothing in
+  this software registers an E‑Stop of its own.
 - An **NVIDIA Jetson Orin** (Nano/NX/AGX) mounted on Spot as a payload.
 - A **Trimble X7** scanner (with its tripod).
 - Windows, for the scanner console and the robot console. **Either:**
@@ -51,6 +53,10 @@ back.
 **Accounts / software you need:**
 - The **GitHub repository** (this project). If it's private, make sure your
   GitHub account has access before you start.
+- **Admin access to Spot's own web console.** You need it to enable the payload
+  port, register the Jetson and the X7 as payloads, and authorize them —
+  [§1.0.0](#100-what-you-must-do-in-spots-admin-console-first). Two of those
+  steps fail *silently* if skipped, so do them first.
 - Spot login: its **IP address, username, and password**.
 - Trimble Perspective already installed and **paired with your X7** — confirm
   you can take a scan from Perspective alone *before* adding any of our software.
@@ -108,6 +114,102 @@ sudo apt install -y python3-pip git curl
 
 This guide assumes **JetPack 6** (based on Ubuntu 24.04). If yours is older
 (Ubuntu 22.04), see the note in step 1.2.
+
+### 1.0.0 What you must do in Spot's admin console first
+
+**Yes — there are things only Spot's own web console can do, and two of them
+fail *silently* if you skip them.** Open `https://192.168.80.3` (on Spot's
+Wi‑Fi) or `https://192.168.50.3` (on the payload port) in a browser and log in
+as an admin. Do these before anything else in Part 1.
+
+| # | What | Why it matters | Symptom if you skip it |
+|---|---|---|---|
+| 1 | **Enable the payload port** and confirm its network is `192.168.50.x` | It is the Jetson's only link to the robot | `ping 192.168.50.3` fails and nothing works |
+| 2 | **Register the Jetson as a payload** — mass, dimensions, mount position | Spot balances around the payloads it knows about | Spot walks badly, or refuses to stand, carrying weight it does not know it has |
+| 3 | **Register the X7 + tripod as a payload too** | An X7 is roughly 5–6 kg on Spot's back — the single biggest thing it carries | Same as above, and worse because it sits high |
+| 4 | **AUTHORIZE the payload** — a separate click from registering it | Payload credentials are refused until a human authorizes them | **Silent failure.** Authentication just does not work, with no useful error |
+| 5 | **Create a user account** for the Jetson, if you are not using payload credentials | This is what `SPOT_USERNAME` / `SPOT_PASSWORD` refer to | Authentication fails |
+| 6 | **Leave Spot's Wi‑Fi in access‑point mode** (the default) | It is the field network — the robot console joins it | The robot console has nothing to connect to |
+
+Step 4 is the one that catches people. The source comment says it plainly:
+
+> *"The payload must be registered **and** authorized in Spot's admin console
+> first; until somebody clicks that, these credentials fail silently."*
+
+Registering a payload and authorizing it are two different actions in two
+different places. A registered-but-unauthorized payload looks correct in the
+console and still cannot log in.
+
+> **Which credentials should you use?** Payload credentials
+> (`SPOT_PAYLOAD_GUID` / `SPOT_PAYLOAD_SECRET`) are the better answer — the
+> Jetson authenticates as *itself* rather than borrowing a person's login, so
+> nothing breaks when that person's password changes. Username and password
+> work too and are simpler to set up. The code accepts either and prefers
+> payload credentials when both are present.
+
+#### The E‑Stop, which is not in the admin console
+
+Nothing in this software registers an E‑Stop endpoint, and that is deliberate —
+**Spot's tablet holds the E‑Stop.** The practical consequence is easy to miss:
+
+- The tablet must stay **powered on and connected to Spot** for the whole
+  mission, even though you are not driving with it.
+- If the tablet disconnects, sleeps, or wanders out of range, Spot's firmware
+  rejects motion commands. The stack will keep planning and keep publishing
+  goals; the robot simply will not move.
+- Releasing motor control from the tablet is what lets the Jetson take the
+  lease. If somebody is still holding control on the tablet, the goal bridge's
+  lease acquisition fails.
+
+This is the right arrangement — a human holds the kill switch, not a Python
+process — but treat the tablet as required equipment rather than as the thing
+you used during setup.
+
+### 1.0.1 Give the Jetson a fixed address on Spot's payload port
+
+**There are only three addresses in this whole system, and you choose two of
+them.** Spot's are fixed by Boston Dynamics and cannot be changed:
+
+| Machine | Address | Who decides |
+|---|---|---|
+| Spot, on the payload port | `192.168.50.3` | **Fixed by Spot** |
+| Spot, on its own Wi‑Fi | `192.168.80.3` | **Fixed by Spot** |
+| **Jetson**, wired to the payload port | `192.168.50.5` | **You pick** — any `.50.4`–`.50.99` |
+| **Robot console**, on Spot's Wi‑Fi | `192.168.80.20` | **You pick** — any `.80.10`–`.80.99` |
+| Scanner console, on the X7's Wi‑Fi | whatever the X7 hands out | The X7 |
+
+The two you pick just have to be **on the right subnet, not already taken, and
+never changing**. `.50.5` and `.80.20` are the values the shipped config uses,
+so if you use them too, there is nothing to edit.
+
+> **Why fixed and not DHCP?** Both machines have to find each other by address
+> every time the stack starts. If the Jetson's address moves, `jetson_host` in
+> the bridge app is wrong and **Start Mission** stops working, usually in a
+> field, usually with no screen attached to the Jetson.
+
+On the Jetson, find the wired interface and give it a static address:
+
+```bash
+nmcli device status                  # find the wired one, often eth0
+sudo nmcli connection modify "Wired connection 1" \
+  ipv4.method manual \
+  ipv4.addresses 192.168.50.5/24
+sudo nmcli connection up "Wired connection 1"
+```
+
+Deliberately **no gateway and no DNS**: this is a private link to the robot, not
+a route to the internet. Leaving the gateway off keeps the Jetson's Wi‑Fi (if
+you use one for internet) as the default route.
+
+**✅ Success check:**
+```bash
+ip -4 addr show                      # shows 192.168.50.5 on the wired interface
+ping -c 3 192.168.50.3               # Spot answers
+```
+
+If Spot does not answer, the cable is in the wrong port or the payload port is
+disabled in Spot's admin console. Nothing later in this guide will work until
+this ping does.
 
 ### 1.1 Download this project (the code)
 
@@ -305,6 +407,11 @@ from the cheapest check:
 ./scripts/run_field.sh test            # the whole pipeline, robot stays put
 ```
 
+If the preflight passes but `test` cannot authenticate, the usual cause is an
+unauthorized payload — [§1.0.0](#100-what-you-must-do-in-spots-admin-console-first)
+step 4. That failure produces no useful error on this side; the fix is a click
+in Spot's console.
+
 `test` mode is the rehearsal that the missing simulator would have given you.
 It connects to Spot for real and runs the entire mission, but writes every
 motion command to a journal instead of sending it — no lease is taken, so
@@ -357,19 +464,258 @@ In the app's **Settings** tab:
 
 | Setting | Value |
 |---|---|
-| `jetson_host` | the Jetson's payload‑network IP, e.g. `192.168.50.5` |
-| `jetson_user` | your Jetson login name |
 | `jetson_workspace` | `~/ros2_ws` |
 | `jetson_mode` | `mission` |
-| `windows_advertise_host` | this machine's address on Spot's Wi‑Fi, e.g. `192.168.80.20` |
+| `jetson_host` | **leave for now** — [Part 3 step 7](#step-7--point-the-two-machines-at-each-other) |
+| `jetson_user` | **leave for now** — same step |
+| `windows_advertise_host` | **leave for now** — same step |
 | `mission_output_dir` | where the final E57 file is saved |
 | `auto_transfer` | **off** — scans stay on the scanner's SD card |
 | `export_dir` | **Option A only** — Perspective's scan export folder. Leave it alone in Option B; this machine cannot see the scanner tablet's disk. |
 | `perspective_exe` | **Option A only** — lets the app launch Perspective. Blank in Option B. |
 
-### 2.4 Open the Windows firewall
+### 2.4 Leave the network settings for Part 3
 
-Windows silently blocks the Jetson otherwise. In an **Administrator** PowerShell:
+Two settings — `jetson_host` and `windows_advertise_host` — need addresses you
+do not have yet. Part 3 step 7 fills them in, along with the firewall rule the
+Jetson needs to reach this app. Finish the rest of the Settings tab now and
+come back to those.
+
+---
+
+## Part 3 — Connect the network
+
+**Spot is the network.** There is no field router, and you do not configure one.
+The Jetson is wired into Spot's payload port; the robot console joins Spot's own
+Wi‑Fi. Everything below is done in order — each step has a check, and if a check
+fails, stop there rather than continuing.
+
+### The whole picture, in three addresses
+
+| Machine | Address | Where it comes from |
+|---|---|---|
+| Spot, payload port | `192.168.50.3` | Fixed by Spot |
+| Spot, its own Wi‑Fi | `192.168.80.3` | Fixed by Spot |
+| **Jetson** | `192.168.50.5` | **You set it** — [§1.0.1](#101-give-the-jetson-a-fixed-address-on-spots-payload-port) |
+| **Robot console** | `192.168.80.20` | Spot's Wi‑Fi assigns it; you read it off |
+| Scanner console | the X7's own network | Perspective already handles this |
+
+Three networks that must never overlap: `192.168.50.x` (payload port),
+`192.168.80.x` (Spot's Wi‑Fi), and whatever the X7 uses. A single Wi‑Fi radio
+cannot be on two at once, which is the whole reason for the choice in step 1.
+
+**What has to talk to what** — only three flows, and they are the same in both
+options:
+
+| From → To | Port | Carries |
+|---|---|---|
+| Jetson → Spot | 443 | depth images, pose, motion commands |
+| Jetson → robot console | 8765 | "a scan is wanted", status polling |
+| robot console → Jetson | 22 (SSH) | Start Mission / Stop Mission |
+
+---
+
+### Step 1 — Choose Option A or Option B
+
+There are two Windows jobs — **scanner console** (Perspective, on the X7's
+Wi‑Fi) and **robot console** (the bridge app, on Spot's Wi‑Fi). One radio cannot
+do both.
+
+**Option A — one machine, two radios.** Built‑in radio stays on the X7; a USB
+Wi‑Fi adapter joins Spot.
+
+```text
+[ X7 ] ~~scanner Wi-Fi~~ [ Windows ] ~~Spot's Wi-Fi~~ [ Spot ] --wired-- [ Jetson ]
+                          built-in     192.168.80.x    .80.3/.50.3       192.168.50.5
+                           + dongle
+```
+
+**Option B — two Windows tablets.** One radio each, one job each, nothing to
+plug in.
+
+```text
+[ X7 ] ~~scanner Wi-Fi~~ [ Tablet A: Perspective ]
+
+                         [ Tablet B: bridge app ] ~~Spot's Wi-Fi~~ [ Spot ] --wired-- [ Jetson ]
+                              192.168.80.20                         .80.3/.50.3       192.168.50.5
+```
+
+**Take Option B if you already own two Windows tablets.** One radio doing one
+job is less to go wrong in a field, and neither machine needs a driver you had
+to source. Take Option A if you would rather carry one machine and watch one
+screen, or you want the export‑folder automation.
+
+In Option B the two tablets **cannot see each other**, and that is fine: in the
+operator‑paced flow the bridge needs nothing from Perspective while the mission
+runs. Tablet B says a scan is wanted, you take it on tablet A, you press **Next
+scan location** on tablet B. *You* are the link. What you give up: `export_dir`,
+`advance_on_file_export`, `auto_transfer` and `perspective_exe` (all off or
+blank by default anyway), and the final E57 needs carrying across on a USB
+stick.
+
+---
+
+### Step 2 — Wire the Jetson to Spot
+
+1. Ethernet cable from the Jetson to **Spot's payload port (GXP)** on its back.
+2. Power the Jetson from the payload port, or its own supply.
+3. Power Spot on and wait for it to finish booting.
+
+**✅ Check — on the Jetson:**
+```bash
+ip -4 addr show          # 192.168.50.5 on the wired interface
+ping -c 3 192.168.50.3   # Spot answers
+```
+
+If the address is missing, redo [§1.0.1](#101-give-the-jetson-a-fixed-address-on-spots-payload-port).
+If the address is right but the ping fails, the payload port is off in Spot's
+admin console — [§1.0.0](#100-what-you-must-do-in-spots-admin-console-first)
+step 1.
+
+---
+
+### Step 3 — Turn on the Jetson's SSH server
+
+The robot console starts and stops the mission over SSH, so the Jetson must
+accept connections.
+
+```bash
+sudo apt install -y openssh-server
+sudo systemctl enable --now ssh
+systemctl is-active ssh          # prints: active
+```
+
+**✅ Check — on the Jetson, prove it accepts a local connection:**
+```bash
+ssh $USER@192.168.50.5 "echo ok"      # prints: ok (asks for your password)
+```
+
+Note your Jetson **username** (`whoami`) — the bridge app needs it.
+
+---
+
+### Step 4 — Join the robot console to Spot's Wi‑Fi
+
+On the **robot console** (the dongle in Option A, tablet B in Option B), open
+Wi‑Fi settings and connect to Spot's network. The SSID and password are in
+Spot's admin console under its Wi‑Fi settings.
+
+In Option A, make sure the **built‑in** radio stays on the X7's network. You
+should end up with two active adapters on two different networks.
+
+**✅ Check — on the robot console:**
+```powershell
+ipconfig                 # note your 192.168.80.x address — you need it in step 7
+ping 192.168.80.3        # Spot answers on its Wi-Fi
+```
+
+Write down the `192.168.80.x` address `ipconfig` shows. That is the value for
+`windows_advertise_host`, and getting it wrong is the most common reason scan
+prompts never appear.
+
+---
+
+### Step 5 — Test whether Spot bridges its two networks
+
+**This is the step most likely to surprise you.** The robot console is on
+`192.168.80.x` and the Jetson is on `192.168.50.x`, so everything depends on
+whether Spot forwards between them.
+
+**On the robot console:**
+```powershell
+ping 192.168.50.3        # Spot, on its payload network
+ping 192.168.50.5        # the Jetson
+```
+
+**If both succeed**, go to step 6.
+
+**If they fail**, add a route pointing the payload subnet at Spot, in an
+**Administrator** PowerShell:
+
+```powershell
+route -p add 192.168.50.0 mask 255.255.255.0 192.168.80.3
+```
+
+Re‑run the two pings. If they now work, go to step 6 — the `-p` makes the route
+permanent, so this is a one‑time fix.
+
+**If they still fail**, Spot is not forwarding and no route on the console will
+change that. Two ways out:
+
+- **Put the Jetson on Spot's Wi‑Fi as well** (it has a radio), so the console
+  and the Jetson share `192.168.80.x`. The Jetson keeps its wired link for the
+  robot itself. Use the Jetson's `192.168.80.x` address for `jetson_host` and
+  `SPOT_IP` stays `192.168.50.3` — the two links stay separate, which is the
+  point.
+- **Register the bridge as a Spot payload service.** Boston Dynamics' supported
+  answer, and it does not depend on routing: a payload registers a gRPC service
+  with Spot's directory (`DirectoryRegistrationKeepAlive` + `GrpcServiceRunner`)
+  and clients reach it *through* the robot on 443. It is real work — the bridge
+  speaks HTTP today, and SSH cannot be proxied this way, so **Start Mission**
+  would have to become something the Jetson pulls during its existing poll
+  rather than something the console pushes.
+
+---
+
+### Step 6 — Set up passwordless SSH from the console to the Jetson
+
+**Do not skip this.** The bridge app runs `ssh` without a terminal attached, so
+a password prompt has nothing to type into — **Start Mission** would hang with
+no error. It needs a key.
+
+**On the robot console**, in PowerShell:
+
+```powershell
+ssh-keygen -t ed25519 -C "robot-console"     # press Enter at every prompt
+type $env:USERPROFILE\.ssh\id_ed25519.pub    # copy this whole line
+```
+
+**On the Jetson**, paste that line into its authorized keys:
+
+```bash
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+nano ~/.ssh/authorized_keys      # paste the line, save with Ctrl+O, Ctrl+X
+chmod 600 ~/.ssh/authorized_keys
+```
+
+**✅ Check — on the robot console. It must print `ok` with no password prompt:**
+```powershell
+ssh <jetson-user>@192.168.50.5 "echo ok"
+```
+
+If it asks for a password, the key is not in place — check the file has exactly
+one line per key and the permissions above are right.
+
+> **First connection asks about a fingerprint.** Answer `yes` once, from a
+> terminal, so it is remembered. The app cannot answer that prompt either.
+
+---
+
+### Step 7 — Point the two machines at each other
+
+**On the robot console**, in the bridge app's **Settings** tab:
+
+| Setting | Value |
+|---|---|
+| `jetson_host` | `192.168.50.5` — or the Jetson's `192.168.80.x` address if you took the Wi‑Fi fallback in step 5 |
+| `jetson_user` | the Jetson username from step 3 |
+| `windows_advertise_host` | **this machine's** `192.168.80.x` from step 4 |
+
+**On the Jetson**, in `config/field.env`:
+
+```bash
+TRIMBLE_WINDOWS_URL=http://192.168.80.20:8765   # the console's address, step 4
+```
+
+Both machines now know where the other one is. These two values are the whole
+of the cross‑machine configuration.
+
+---
+
+### Step 8 — Open the Windows firewall
+
+Windows blocks the Jetson silently otherwise. In an **Administrator**
+PowerShell on the robot console:
 
 ```powershell
 New-NetFirewallRule -DisplayName "Trimble Bridge" -Direction Inbound `
@@ -378,137 +724,45 @@ New-NetFirewallRule -DisplayName "Trimble Bridge" -Direction Inbound `
 
 ---
 
-## Part 3 — Connect the network
+### Step 9 — Prove both directions work
 
-**Spot is the network.** There is no field router. The Jetson is wired into
-Spot's payload port, and the robot console joins Spot's own Wi‑Fi AP.
+Start the bridge app on the robot console, then run both of these. **Do this on
+the bench, before the robot goes anywhere.**
 
-Three networks that must not overlap, and none of them is a router you own:
-
-| Link | Network | Address |
-|---|---|---|
-| Spot ↔ Jetson | Spot's payload port, **wired** | robot `192.168.50.3`, Jetson `192.168.50.x` |
-| Spot ↔ robot console | Spot's own Wi‑Fi AP | robot `192.168.80.3`, console `192.168.80.x` |
-| scanner console ↔ X7 | the scanner's own Wi‑Fi | whatever Perspective already uses |
-
-A single Wi‑Fi radio cannot sit on two of those at once, so pick one of these.
-
-### Option A — one machine, two radios
-
-One Windows laptop or tablet does both jobs. Its built‑in radio stays on the
-X7 (leave Perspective exactly as it works today) and a **USB Wi‑Fi adapter**
-joins Spot's AP.
-
-```text
-[ X7 ] ~~scanner Wi-Fi~~ [ Windows ] ~~Spot's Wi-Fi~~ [ Spot ] --wired-- [ Jetson ]
-                          built-in     192.168.80.x    .80.3/.50.3       192.168.50.x
-                           + dongle
-```
-
-- One screen, one machine to carry and charge.
-- The bridge app can see Perspective's export folder, so the optional
-  `advance_on_file_export` and `auto_transfer` features work, and the
-  **Launch Perspective** button works.
-- Needs a USB adapter Windows is happy to run alongside the built‑in radio.
-
-### Option B — two Windows tablets, no adapter
-
-Two tablets, one radio each, one job each. Nothing to plug in.
-
-```text
-[ X7 ] ~~scanner Wi-Fi~~ [ Tablet A: Perspective ]
-
-                         [ Tablet B: bridge app ] ~~Spot's Wi-Fi~~ [ Spot ] --wired-- [ Jetson ]
-                              192.168.80.x                          .80.3/.50.3       192.168.50.x
-```
-
-- **Tablet A — scanner console.** Trimble Perspective only. Joins the X7's
-  Wi‑Fi. Install nothing from this project on it.
-- **Tablet B — robot console.** The bridge app only. Joins Spot's Wi‑Fi. This
-  is the machine Part 2 sets up, and the one the Jetson talks to.
-
-The two tablets **cannot see each other** — they are on different networks with
-nothing between them. That is fine, because in the normal operator‑paced flow
-the bridge app needs nothing from Perspective while the mission runs: tablet B
-says a scan is wanted, you take it in Perspective on tablet A, then you press
-**Next scan location** on tablet B. *You* are the link between them.
-
-What you give up by splitting:
-
-- **Leave `export_dir` blank / ignore it**, and leave `advance_on_file_export`
-  and `auto_transfer` **off**. Tablet B cannot see tablet A's disk, so folder
-  watching has nothing to watch. (Both are off by default anyway.)
-- **Leave `perspective_exe` blank.** The Launch Perspective button would have
-  nothing to launch on tablet B.
-- **The final E57** lives on tablet A. Copy it across on a USB stick before
-  using **Upload E57 + Finish** on tablet B, or just file it by hand and press
-  Finish.
-
-### Which to pick
-
-Take **Option B if you already have two Windows tablets** — one radio doing one
-job each is less to go wrong in a field, and neither tablet needs a driver you
-had to source. Take **Option A** if you would rather carry one machine, watch
-one screen, or you want the export‑folder automation.
-
-**What talks to what** (identical either way):
-
-| From → To | Port | Purpose |
-|---|---|---|
-| Jetson → Spot | 443 | robot pose, depth images, motion (Spot SDK) |
-| Jetson → robot console | 8765 | asks for scans, checks status |
-| robot console → Jetson | 22 (SSH) | starts/stops the robot software |
-
-### 3.1 Check that Spot bridges its two networks
-
-Both options depend on one thing: whether Spot forwards traffic between its
-Wi‑Fi clients and the payload port. **Test this before you rely on it** — it
-takes two minutes and it applies to Option A and Option B alike.
-
-Put the robot console on Spot's Wi‑Fi (the dongle in Option A, tablet B in
-Option B), then:
-
-```powershell
-ping 192.168.50.3                  # the robot, on its payload network
-ping <jetson-payload-ip>           # the Jetson
-ssh <user>@<jetson-payload-ip> "echo ok"
-```
-
-**If those succeed** — you are done. Use the Jetson's payload address for
-`jetson_host` in the bridge app, and the robot console's Spot‑Wi‑Fi address for
-`windows_advertise_host` / `TRIMBLE_WINDOWS_URL`. Nothing else to build.
-
-**If the pings fail**, Spot is not routing between the two, and you have two
-options:
-
-- **Add a route on the robot console**, pointing the payload subnet at Spot:
-  ```powershell
-  route -p add 192.168.50.0 mask 255.255.255.0 192.168.80.3
-  ```
-  Re‑run the test. If it still fails, Spot itself is not forwarding and no
-  route on the console will change that.
-- **Register the bridge as a Spot payload service.** This is Boston Dynamics'
-  supported answer and it does not depend on routing at all: a payload
-  registers a gRPC service with Spot's directory
-  (`DirectoryRegistrationKeepAlive` + `GrpcServiceRunner`), and clients reach
-  it *through the robot* on port 443, with Spot doing the authentication.
-  It is more work — the bridge speaks HTTP today, and SSH cannot be proxied
-  this way, so `Start Mission` would have to become a command the Jetson pulls
-  during its existing poll rather than one the console pushes over SSH.
-
-Set the **same `ROS_DOMAIN_ID`** (default `42`) on the Jetson. Only the Jetson
-runs ROS, so DDS never leaves it.
-
-**✅ Success check — both directions, before the robot leaves the bench:**
+**From the Jetson → console:**
 ```bash
-# On the Jetson
-curl http://<robot-console-ip>:8765/status
+curl http://192.168.80.20:8765/status
 ```
+Returns a line of JSON. If it times out: the app is not running, the firewall
+rule in step 8 is missing, or the address is wrong.
+
+**From the console → Jetson:**
 ```powershell
-# On the robot console
-ssh <user>@<jetson-payload-ip> "echo ok"
+ssh <jetson-user>@192.168.50.5 "echo ok"
 ```
-The `curl` returns JSON; the `ssh` prints `ok`.
+Prints `ok`, no password prompt. If it asks for one, redo step 6.
+
+**Both must pass.** They are independent: `curl` failing means no scan prompts;
+`ssh` failing means **Start Mission** does nothing.
+
+---
+
+### Networking checklist
+
+| ✓ | Step | Proof it worked |
+|---|---|---|
+| | 1 · Option A or B chosen | — |
+| | 2 · Jetson wired to Spot | `ping 192.168.50.3` on the Jetson |
+| | 3 · SSH server on | `systemctl is-active ssh` prints `active` |
+| | 4 · Console on Spot's Wi‑Fi | `ping 192.168.80.3`, address noted |
+| | 5 · Spot routes between them | `ping 192.168.50.5` from the console |
+| | 6 · SSH key installed | `ssh ... "echo ok"` with no password |
+| | 7 · Both addresses configured | — |
+| | 8 · Firewall opened | — |
+| | 9 · Both directions tested | `curl` returns JSON **and** `ssh` prints `ok` |
+
+> **`ROS_DOMAIN_ID`** stays at its default of `42` and needs setting only on the
+> Jetson. Only the Jetson runs ROS, so DDS traffic never leaves it.
 
 > **Why not a travel router?** It works, but it is one more thing to carry,
 > charge, mount and configure, and it puts a hop between two machines already
@@ -631,11 +885,25 @@ it names the missing piece.
 for you to press **"Next scan location"** in the bridge app. If pressing it does
 nothing, the Jetson can't reach the robot console: on the Jetson, check
 `curl http://<robot-console-ip>:8765/status` returns JSON with a `scans_completed`
-number. If that fails, revisit Part 3 (network) and the firewall (2.4).
+number. If that fails, revisit [Part 3 step 9](#step-9--prove-both-directions-work) and
+the firewall ([step 8](#step-8--open-the-windows-firewall)).
 
-**Jetson can't reach the robot console, or it can't SSH the Jetson** — almost
-always Spot not bridging its two networks. Re‑run the check in Part 3.1: from
-the console, `ping 192.168.50.3` proves you can see the payload network at all.
+**Jetson can't reach the robot console, or the console can't SSH the Jetson** —
+work through these in order, they are the three real causes:
+
+1. **Spot is not bridging its two networks.** From the console,
+   `ping 192.168.50.5`. If that fails, redo
+   [step 5](#step-5--test-whether-spot-bridges-its-two-networks) — the
+   permanent route usually fixes it.
+2. **Start Mission does nothing, silently.** The SSH key is missing, so `ssh`
+   is sitting at a password prompt the app cannot answer. From the console,
+   `ssh <jetson-user>@192.168.50.5 "echo ok"` in a terminal: if it asks for a
+   password, or asks about a fingerprint, redo
+   [step 6](#step-6--set-up-passwordless-ssh-from-the-console-to-the-jetson).
+3. **No scan prompts appear.** `windows_advertise_host` does not match what
+   `ipconfig` reports on the console, so the Jetson is calling back on an
+   address nobody is listening at. Recheck
+   [step 7](#step-7--point-the-two-machines-at-each-other).
 
 **The map stays empty / the robot never picks a goal on an open site** —
 check `SPOT_DEPTH_PUBLISH_FREE_RAYS=true` in `field.env`. Turning it off means

@@ -236,12 +236,6 @@
   <arg name="trimble_reference_scan_on_start" default="true"/>
   <arg name="trimble_scan_timeout_sec" default="0.0"
        description="0 = wait for the operator's 'Next scan location' release; above zero auto-releases the robot after that many seconds."/>
-  <!-- Off: nothing in the stack publishes camera images any more. Point
-       the bridge's own image_topic at a source and turn this on to get a
-       preview in the Windows console. -->
-  <arg name="trimble_camera_preview" default="false"/>
-  <arg name="trimble_camera_preview_rate_hz" default="2.0"/>
-  <arg name="trimble_camera_preview_width" default="640"/>
 
   <!-- The depth source. Fetches all five depth images in one RPC, deprojects
        each with its own intrinsics, and transforms each with the snapshot
@@ -533,12 +527,6 @@
     <param name="inspection_goal_topic" value="$(var infrastructure_goal_topic)"/>
     <param name="navigation_status_topic"
            value="/infrastructure/navigation_status"/>
-    <param name="camera_preview_enabled"
-           value="$(var trimble_camera_preview)"/>
-    <param name="camera_preview_rate_hz"
-           value="$(var trimble_camera_preview_rate_hz)"/>
-    <param name="camera_preview_width"
-           value="$(var trimble_camera_preview_width)"/>
     <param name="request_reference_scan_on_start"
            value="$(var trimble_reference_scan_on_start)"/>
     <param name="scan_complete_topic" value="$(var scan_complete_topic)"/>

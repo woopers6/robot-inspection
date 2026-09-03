@@ -15,9 +15,6 @@
   <depend>sensor_msgs</depend>
   <depend>sensor_msgs_py</depend>
   <depend>std_msgs</depend>
-  <!-- Only for the optional camera preview the Windows console shows. -->
-  <exec_depend>cv_bridge</exec_depend>
-  <depend>vision_msgs</depend>
   <depend>tf2_geometry_msgs</depend>
   <depend>tf2_ros</depend>
   <!-- Fused localization (fused_localization.launch.xml): EKF over Spot's
