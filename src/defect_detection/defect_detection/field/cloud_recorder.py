@@ -22,6 +22,7 @@ CloudCompare, MeshLab, Blender or Open3D open it with nothing installed
 from this project. See ``cloud_session`` for the format.
 """
 from pathlib import Path
+import math
 import time
 
 import numpy as np
@@ -76,6 +77,18 @@ class CloudRecorder(Node):
         self.declare_parameter('record_free_rays', False)
         # Written on shutdown, and periodically so a killed run still leaves
         # something openable.
+        # A stationary robot sees the same surfaces every tick, so recording
+        # every frame stores the same points over and over: a five-minute
+        # stationary test wrote 1.05 million points of which 32 thousand were
+        # unique. Skipping frames the robot has not moved for collapses that
+        # without losing anything - the replay is of where it went, and it did
+        # not go anywhere. At 0.5 m/s and 2 Hz a real run steps about 25 cm
+        # between frames, so 0.15 m keeps essentially all of them.
+        self.declare_parameter('min_frame_spacing_m', 0.15)
+        # ...but not forever. A long pause at a scan station should still
+        # leave a few frames, so one is kept every this many seconds however
+        # still the robot is. 0 disables the time rule.
+        self.declare_parameter('idle_frame_period_sec', 20.0)
         self.declare_parameter('accumulate_voxel_size_m', 0.05)
         self.declare_parameter('autosave_every_frames', 200)
         # A recording must never be able to take a mission down. At the
@@ -95,6 +108,11 @@ class CloudRecorder(Node):
         self.record_free_rays = self.get_parameter(
             'record_free_rays'
         ).get_parameter_value().bool_value
+        self.min_frame_spacing = self.double_param('min_frame_spacing_m')
+        self.idle_frame_period = self.double_param('idle_frame_period_sec')
+        self.last_recorded_pose = None
+        self.last_recorded_time = 0.0
+        self.skipped = 0
         self.accumulate_voxel = self.double_param('accumulate_voxel_size_m')
         self.autosave_every = self.int_param('autosave_every_frames')
         self.max_megabytes = self.double_param('max_session_megabytes')
@@ -157,6 +175,11 @@ class CloudRecorder(Node):
         if (self.seen - 1) % self.record_every:
             return
 
+        pose = self.robot_pose()
+        if not self.worth_recording(pose):
+            self.skipped += 1
+            return
+
         points = self.read_cloud(cloud)
         if points is None or len(points) == 0:
             return
@@ -173,7 +196,9 @@ class CloudRecorder(Node):
             points = points[::int(np.ceil(len(points) / self.max_points))]
 
         stamp = cloud.header.stamp.sec + cloud.header.stamp.nanosec * 1e-9
-        self.writer.add_frame(points, stamp=stamp, pose=self.robot_pose())
+        self.writer.add_frame(points, stamp=stamp, pose=pose)
+        self.last_recorded_pose = pose
+        self.last_recorded_time = time.monotonic()
         self.stored += 1
         self.stored_points += len(points)
 
@@ -185,7 +210,28 @@ class CloudRecorder(Node):
         self.publish_status(
             f'{self.stored} frames, {self.stored_points} points, '
             f'{self.megabytes():.1f} MB'
+            + (f' ({self.skipped} skipped, robot stationary)'
+               if self.skipped else '')
         )
+
+    def worth_recording(self, pose):
+        """Has the robot moved far enough, or waited long enough, to bother?
+
+        Without a pose there is no way to tell, so record - losing frames is
+        worse than storing a few extra.
+        """
+        if self.min_frame_spacing <= 0.0 or pose is None:
+            return True
+        if self.last_recorded_pose is None:
+            return True
+        moved = math.hypot(
+            pose[0] - self.last_recorded_pose[0],
+            pose[1] - self.last_recorded_pose[1],
+        )
+        if moved >= self.min_frame_spacing:
+            return True
+        idle = time.monotonic() - self.last_recorded_time
+        return self.idle_frame_period > 0.0 and idle >= self.idle_frame_period
 
     def stop_recording(self):
         """Reached the size cap. Close cleanly and let the mission carry on."""
@@ -268,12 +314,14 @@ class CloudRecorder(Node):
                 merged[:, :3],
                 height_colors(merged[:, :3]),
             )
-            self.get_logger().info(
-                f'Wrote accumulated.ply with {len(merged)} points'
-            )
+            message = f'Wrote accumulated.ply with {len(merged)} points'
+            if rclpy.ok():
+                self.get_logger().info(message)
+            else:
+                print(message)
         except Exception as error:
             # Never take the mission down for a recording problem.
-            self.get_logger().warning(f'Could not write accumulated.ply: {error}')
+            print(f'Could not write accumulated.ply: {error}')
 
     def publish_status(self, message):
         status = String()
@@ -285,11 +333,12 @@ class CloudRecorder(Node):
         try:
             self.write_accumulated()
             self.writer.close()
-            self.get_logger().info(
-                f'Session closed: {self.stored} frames in {self.session_dir}'
-            )
+            # print, not get_logger: this runs during shutdown, when rosout's
+            # publisher context is already invalid and logging there produces
+            # "Failed to publish log message" instead of the message.
+            print(f'Session closed: {self.stored} frames in {self.session_dir}')
         except Exception as error:
-            self.get_logger().warning(f'Could not close the session: {error}')
+            print(f'Could not close the session: {error}')
         super().destroy_node()
 
 

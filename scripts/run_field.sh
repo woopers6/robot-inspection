@@ -179,6 +179,7 @@ FORWARD=(
   record_turn_speed_radps record_output_root record_session_name
   record_voxel_size_m record_max_points_per_frame record_every_n
   record_free_rays record_autosave_every_frames record_max_session_megabytes
+  record_min_frame_spacing_m record_idle_frame_period_sec
 )
 
 ARGS=()

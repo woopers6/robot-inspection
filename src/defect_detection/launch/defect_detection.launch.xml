@@ -52,6 +52,10 @@
        description="Record every Nth cloud. At 2 Hz and 0.5 m/s each frame is about a 25 cm step."/>
   <arg name="record_free_rays" default="false"
        description="No-return rays are most of the points in the open and are not surfaces. On when the question is why open ground mapped the way it did."/>
+  <arg name="record_min_frame_spacing_m" default="0.15"
+       description="Skip frames the robot has not moved for. A stationary robot sees the same surfaces every tick; a five-minute stationary test recorded 1.05M points of which 32k were unique."/>
+  <arg name="record_idle_frame_period_sec" default="20.0"
+       description="...but keep one frame this often however still it is, so a long pause at a scan station still leaves something. 0 disables."/>
   <arg name="record_autosave_every_frames" default="200"/>
   <arg name="record_max_session_megabytes" default="2000.0"
        description="Stop recording rather than fill the Jetson's disk. A full disk stops ROS logging and the mission summary too, not just this node."/>
@@ -318,6 +322,10 @@
     <param name="max_points_per_frame"
            value="$(var record_max_points_per_frame)"/>
     <param name="record_every_n" value="$(var record_every_n)"/>
+    <param name="min_frame_spacing_m"
+           value="$(var record_min_frame_spacing_m)"/>
+    <param name="idle_frame_period_sec"
+           value="$(var record_idle_frame_period_sec)"/>
     <param name="record_free_rays" value="$(var record_free_rays)"/>
     <param name="autosave_every_frames"
            value="$(var record_autosave_every_frames)"/>
