@@ -97,6 +97,12 @@
   <arg name="map_depth_max_range_m" default="3.5"/>
   <arg name="map_depth_max_points_per_update" default="20000"/>
   <arg name="map_depth_max_free_rays_per_update" default="4000"/>
+  <arg name="map_obstacle_hits_to_occupy" default="1"
+       description="Obstacle returns needed before a cell counts as occupied."/>
+  <arg name="map_obstacle_hit_ceiling" default="4"
+       description="Cap on that count, so a wall clears in a bounded number of contradicting rays."/>
+  <arg name="map_obstacle_miss_decay" default="1"
+       description="How much a ray passing through a cell lowers its obstacle count."/>
   <arg name="map_depth_sensor_frame" default=""/>
   <arg name="map_depth_update_period_sec" default="0.5"/>
   <arg name="waypoint_arrived_topic" default="/mission/waypoint_arrived"/>
@@ -363,6 +369,12 @@
            value="$(var map_depth_max_points_per_update)"/>
     <param name="depth_max_free_rays_per_update"
            value="$(var map_depth_max_free_rays_per_update)"/>
+    <param name="obstacle_hits_to_occupy"
+           value="$(var map_obstacle_hits_to_occupy)"/>
+    <param name="obstacle_hit_ceiling"
+           value="$(var map_obstacle_hit_ceiling)"/>
+    <param name="obstacle_miss_decay"
+           value="$(var map_obstacle_miss_decay)"/>
     <param name="depth_sensor_frame" value="$(var map_depth_sensor_frame)"/>
     <param name="depth_update_period_sec"
            value="$(var map_depth_update_period_sec)"/>

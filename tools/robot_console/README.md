@@ -51,18 +51,34 @@ Or manually:
 py tools\robot_console\console_app.py
 ```
 
-Settings that matter:
+## Settings
 
-- `Jetson host/IP`, `Jetson SSH user`, `Jetson workspace`. The SSH user must
-  match `whoami` on the Jetson, and the key must belong to the **Windows
-  account that launches this app** — see `docs/INSTALL.md` step 6.
-- `Windows IP for Jetson`: the address the Jetson uses to reach this app.
-- `Scanner software EXE` (optional): launched when a scan is requested.
-- `Optional export command`: blank unless your scanner has an automation CLI.
-- `Folder the scanner software exports into`.
-- `Reduced scan folder`: where the app writes Jetson-sized LAS/LAZ copies.
-- `Jetson max points`: point cap for a transferred scan. `500000` on Wi-Fi.
-- `Jetson scan folder`: usually a share such as `\\JETSON\scans`.
+The tab is grouped, and only the first group has to be right before a mission
+will start. The rest is set once at install or belongs to the optional scan
+hand-off, so those groups open collapsed — click a heading to fold it.
+
+**Robot** — the four that matter.
+
+- `Jetson host/IP` and `Jetson SSH user`. The user must match `whoami` on the
+  Jetson, and the SSH key must belong to the **Windows account that launches
+  this app** — see `docs/INSTALL.md` step 6.
+- `This PC, as the Jetson sees it` — from `ipconfig`, the adapter on Spot's
+  Wi-Fi. The Jetson posts scan requests and status back to this address.
+- `Mode` — `mission` walks the robot, `test` records what it would have done.
+
+**Scan hand-off** — all optional. Whether the console asks for a scan at each
+vantage, whether a new export releases the robot on its own, whether Finish
+Mission asks for a file, and where your scanning software lives and exports to.
+
+**Appearance** — agency logo, open the dashboard on startup.
+
+**Connection (advanced)** — workspace path, listen host/port, the ssh command,
+and overrides for the remote start/stop commands. Leave the command fields
+blank to use the ones the app builds.
+
+**Copy scans to the Jetson (legacy)** — off by default and normally left that
+way. No scan feeds localization, mapping or planning, so the Jetson has no use
+for one; these exist for debugging the old path.
 
 Press `Start Mission`. The app runs:
 

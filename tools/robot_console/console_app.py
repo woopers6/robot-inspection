@@ -522,6 +522,10 @@ class RobotConsoleApp:
                         foreground='#263746', font=('Segoe UI', 10))
         style.configure('Section.TLabel', background='#f4f7fb',
                         foreground='#003f6b', font=('Segoe UI', 11, 'bold'))
+        style.configure('SectionTitle.TLabel', background='#f4f7fb',
+                        foreground='#003f6b', font=('Segoe UI', 11, 'bold'))
+        style.configure('Hint.TLabel', background='#f4f7fb',
+                        foreground='#657386', font=('Segoe UI', 9))
         style.configure('CardTitle.TLabel', background='white',
                         foreground='#657386', font=('Segoe UI', 9, 'bold'))
         style.configure('CardValue.TLabel', background='white',
@@ -687,70 +691,76 @@ class RobotConsoleApp:
             ),
         )
 
-        self.add_entry(form, 'listen_host', 'Listen host')
-        self.add_entry(form, 'windows_advertise_host',
-                       'Windows IP for Jetson (required - ipconfig)')
-        self.add_entry(form, 'listen_port', 'Listen port')
-        self.add_entry(form, 'jetson_host', 'Jetson host/IP (e.g. 192.168.50.5)')
-        self.add_entry(form, 'jetson_user', 'Jetson SSH user (whoami on the Jetson)')
-        self.add_entry(form, 'jetson_workspace', 'Jetson workspace')
-        self.add_entry(form, 'jetson_mode', 'Jetson mode')
-        self.add_entry(form, 'ssh_command', 'SSH command')
-        self.add_entry(
-            form,
-            'remote_start_command',
-            'Remote start command',
-            width=80,
+        # Grouped, because a flat list of two dozen fields hides the four
+        # that actually have to be right. Everything below "Robot" is
+        # either set once at install or belongs to the optional scan
+        # hand-off, so those sections start collapsed.
+        robot = self.add_section(
+            form, 'Robot',
+            'The four that have to be right before Start Mission works.',
         )
-        self.add_entry(
-            form,
-            'remote_stop_command',
-            'Remote stop command',
-            width=80,
+        self.add_entry(robot, 'jetson_host', 'Jetson host/IP', 'e.g. 192.168.50.5')
+        self.add_entry(robot, 'jetson_user', 'Jetson SSH user', 'whoami on the Jetson')
+        self.add_entry(robot, 'windows_advertise_host', 'This PC, as the Jetson sees it',
+                       'ipconfig -> the adapter on Spot\'s Wi-Fi')
+        self.add_entry(robot, 'jetson_mode', 'Mode',
+                       'mission = the robot walks. test = it records what it would do.')
+
+        scan = self.add_section(
+            form, 'Scan hand-off',
+            'The robot parks and waits for you at each vantage. All optional.',
         )
-        self.add_path_entry(form, 'scanner_exe',
-                            'Scanner software EXE (optional)', file=True)
-        self.add_path_entry(form, 'logo_path', 'Agency/logo image', file=True)
-        self.add_entry(
-            form,
-            'export_command',
-            'Optional export command',
-            width=80,
+        self.add_check(scan, 'auto_scan_on_waypoint',
+                       'Ask for a scan when the robot reaches a vantage')
+        self.add_check(scan, 'advance_on_file_export',
+                       'Release the robot when a new export appears '
+                       '(off = wait for "Next scan location")')
+        self.add_check(scan, 'file_scan_on_finish',
+                       'Ask for a scan file when Finish Mission is pressed')
+        self.add_path_entry(scan, 'scanner_exe', 'Scanner software EXE',
+                            'Launched when a scan is asked for. Optional.', file=True)
+        self.add_path_entry(scan, 'export_dir', 'Scanner export folder',
+                            'Watched for finished scans.')
+        self.add_path_entry(scan, 'mission_output_dir', 'Mission output folder',
+                            'Where a filed scan is copied.')
+
+        appearance = self.add_section(form, 'Appearance', collapsed=True)
+        self.add_path_entry(appearance, 'logo_path', 'Agency logo image', file=True)
+        self.add_check(appearance, 'open_browser_on_start',
+                       'Open the browser dashboard on startup')
+
+        connection = self.add_section(
+            form, 'Connection (advanced)',
+            'Set once at install. Leave the command fields blank to use the '
+            'defaults the app builds.',
+            collapsed=True,
         )
-        self.add_path_entry(form, 'export_dir',
-                            'Folder the scanner software exports into')
-        self.add_path_entry(form, 'reduced_scan_dir', 'Reduced scan folder')
-        self.add_entry(form, 'jetson_max_points', 'Jetson max points')
-        self.add_path_entry(form, 'jetson_scan_dir', 'Jetson scan folder')
-        self.add_entry(form, 'stable_age_sec', 'Stable file age sec')
-        self.add_check(form, 'auto_transfer', 'Automatically copy scans to Jetson')
-        self.add_check(
-            form,
-            'transfer_reduced_scan',
-            'Transfer reduced scan only',
+        self.add_entry(connection, 'jetson_workspace', 'Jetson workspace')
+        self.add_entry(connection, 'listen_host', 'Listen host')
+        self.add_entry(connection, 'listen_port', 'Listen port')
+        self.add_entry(connection, 'ssh_command', 'SSH command')
+        self.add_check(connection, 'ssh_force_tty',
+                       'Force a remote TTY (-tt). Off: this app has no console '
+                       'for ssh to drive.')
+        self.add_entry(connection, 'remote_start_command', 'Remote start command',
+                       'Blank = build and launch run_field.sh', width=80)
+        self.add_entry(connection, 'remote_stop_command', 'Remote stop command',
+                       'Blank = pkill the launch and the console bridge', width=80)
+
+        transfer = self.add_section(
+            form, 'Copy scans to the Jetson (legacy)',
+            'Off by default. No scan feeds localization, mapping or planning, '
+            'so nothing needs these unless you are debugging the old path.',
+            collapsed=True,
         )
-        self.add_check(
-            form,
-            'auto_scan_on_waypoint',
-            'Request scan when Jetson reports waypoint arrival',
-        )
-        self.add_check(
-            form,
-            'advance_on_file_export',
-            'Release robot automatically when a new export appears '
-            '(off = wait for "Next scan location")',
-        )
-        self.add_check(
-            form,
-            'file_scan_on_finish',
-            'Ask for a scan file when Finish Mission is pressed '
-            '(off = just close the mission)',
-        )
-        self.add_check(
-            form,
-            'open_browser_on_start',
-            'Open browser dashboard on startup',
-        )
+        self.add_check(transfer, 'auto_transfer', 'Automatically copy scans to the Jetson')
+        self.add_check(transfer, 'transfer_reduced_scan', 'Copy the reduced scan only')
+        self.add_path_entry(transfer, 'jetson_scan_dir', 'Jetson scan folder')
+        self.add_path_entry(transfer, 'reduced_scan_dir', 'Reduced scan folder')
+        self.add_entry(transfer, 'jetson_max_points', 'Reduced scan point cap')
+        self.add_entry(transfer, 'stable_age_sec', 'Seconds a file must stop growing')
+        self.add_entry(transfer, 'export_command', 'Optional export command',
+                       'Only if your scanner has an automation CLI.', width=80)
 
     def add_status_card(self, parent, title, variable, column):
         card = ttk.Frame(parent, style='Card.TFrame', padding=14)
@@ -762,33 +772,85 @@ class RobotConsoleApp:
             pady=(8, 0),
         )
 
-    def add_entry(self, parent, key, label, width=50):
-        row = ttk.Frame(parent)
-        row.pack(fill='x', pady=3)
-        ttk.Label(row, text=label, width=24).pack(side='left')
+    def add_section(self, parent, title, subtitle='', collapsed=False):
+        """A titled group of settings that can be folded away.
+
+        Returns the frame to put the fields in. Sections that are set once
+        at install start collapsed, so the tab opens on the handful of
+        fields an operator actually revisits.
+        """
+        block = ttk.Frame(parent)
+        block.pack(fill='x', pady=(14, 0))
+
+        header = ttk.Frame(block)
+        header.pack(fill='x')
+        body = ttk.Frame(block)
+
+        state = {'open': not collapsed}
+        toggle = ttk.Label(header, text='', style='SectionTitle.TLabel')
+        toggle.pack(anchor='w')
+
+        def render():
+            arrow = '\u25be' if state['open'] else '\u25b8'
+            toggle.configure(text=f'{arrow}  {title}')
+            if state['open']:
+                body.pack(fill='x', pady=(6, 0))
+            else:
+                body.forget()
+
+        def clicked(_event):
+            state['open'] = not state['open']
+            render()
+
+        toggle.bind('<Button-1>', clicked)
+        if subtitle:
+            hint = ttk.Label(header, text=subtitle, style='Hint.TLabel')
+            hint.pack(anchor='w', pady=(2, 0))
+            hint.bind('<Button-1>', clicked)
+        render()
+        return body
+
+    def add_field_row(self, parent, label, hint):
+        """One labelled row, with the explanation under it rather than in it."""
+        holder = ttk.Frame(parent)
+        holder.pack(fill='x', pady=(6, 0))
+        row = ttk.Frame(holder)
+        row.pack(fill='x')
+        ttk.Label(row, text=label, width=26).pack(side='left')
+        if hint:
+            ttk.Label(holder, text=hint, style='Hint.TLabel').pack(
+                anchor='w', padx=(26 * 7, 0),
+            )
+        return row
+
+    def add_entry(self, parent, key, label, hint='', width=50):
+        row = self.add_field_row(parent, label, hint)
         var = tk.StringVar()
-        entry = ttk.Entry(row, textvariable=var, width=width)
-        entry.pack(side='left', fill='x', expand=True)
+        ttk.Entry(row, textvariable=var, width=width).pack(
+            side='left', fill='x', expand=True,
+        )
         self.variables[key] = var
 
-    def add_path_entry(self, parent, key, label, file=False):
-        row = ttk.Frame(parent)
-        row.pack(fill='x', pady=3)
-        ttk.Label(row, text=label, width=24).pack(side='left')
+    def add_path_entry(self, parent, key, label, hint='', file=False):
+        row = self.add_field_row(parent, label, hint)
         var = tk.StringVar()
-        entry = ttk.Entry(row, textvariable=var, width=50)
-        entry.pack(side='left', fill='x', expand=True)
-        command = (
-            lambda: self.pick_file(var)
-            if file
-            else lambda: self.pick_directory(var)
+        ttk.Entry(row, textvariable=var, width=50).pack(
+            side='left', fill='x', expand=True,
         )
-        ttk.Button(row, text='Browse', command=command).pack(side='left', padx=6)
+
+        # A conditional expression around the lambdas binds the condition,
+        # not the call, so `file` has to be captured by the closure itself.
+        def browse():
+            self.pick_file(var) if file else self.pick_directory(var)
+
+        ttk.Button(row, text='Browse', command=browse).pack(side='left', padx=6)
         self.variables[key] = var
 
     def add_check(self, parent, key, label):
         var = tk.BooleanVar()
-        ttk.Checkbutton(parent, text=label, variable=var).pack(anchor='w', pady=3)
+        ttk.Checkbutton(parent, text=label, variable=var).pack(
+            anchor='w', pady=3,
+        )
         self.variables[key] = var
 
     def pick_file(self, var):

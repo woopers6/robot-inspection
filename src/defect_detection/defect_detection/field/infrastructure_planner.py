@@ -369,22 +369,45 @@ class InfrastructurePlanner(Node):
         for cluster in cluster_cells(frontier):
             if len(cluster) < self.min_frontier_cluster_cells:
                 continue
-            cx = sum(x for x, _ in cluster) / len(cluster)
-            cy = sum(y for _, y in cluster) / len(cluster)
-            world_x = origin_x + (cx + 0.5) * resolution
-            world_y = origin_y + (cy + 0.5) * resolution
+            cells = np.asarray(cluster, dtype=np.int64)
+            cell_x = origin_x + (cells[:, 0] + 0.5) * resolution
+            cell_y = origin_y + (cells[:, 1] + 0.5) * resolution
+            # Test the radius per cell, not against the cluster centroid. On
+            # open ground the frontier is one ring around the robot and its
+            # centroid is the robot, so a centroid test says "inside" no
+            # matter where the cells are - and on a cluster straddling the
+            # boundary it throws away the half that was in range.
             if self.exploration_radius > 0.0:
-                from_home = math.hypot(world_x - home_x, world_y - home_y)
-                if from_home > self.exploration_radius:
-                    continue
-            if distances is None:
-                # Aim at the cluster cell nearest its own centroid so the goal
-                # lands on real free space, not an interpolated point.
-                nearest = min(
-                    cluster,
-                    key=lambda cell: (cell[0] - cx) ** 2 + (cell[1] - cy) ** 2,
+                inside = (
+                    np.hypot(cell_x - home_x, cell_y - home_y)
+                    <= self.exploration_radius
                 )
-                distance = math.hypot(world_x - robot_x, world_y - robot_y)
+                if not inside.any():
+                    continue
+                cells = cells[inside]
+                cell_x = cell_x[inside]
+                cell_y = cell_y[inside]
+            if distances is None:
+                # Aim at the closest cell that is far enough to be worth
+                # walking to - the same rule the travel-distance branch uses
+                # below, and for the same reason. Judging the cluster by its
+                # centroid fails outright on open ground: the frontier is a
+                # closed ring, the centroid lands on the robot, the distance
+                # comes out near zero and the entire frontier is rejected as
+                # "too close" on every tick, forever.
+                cluster_distances = np.hypot(
+                    cell_x - robot_x, cell_y - robot_y
+                )
+                worthwhile = cluster_distances >= self.min_frontier_distance
+                if not worthwhile.any():
+                    continue
+                candidates = np.where(worthwhile, cluster_distances, np.inf)
+                closest = int(np.argmin(candidates))
+                distance = float(candidates[closest])
+                nearest = (
+                    int(cells[closest, 0]),
+                    int(cells[closest, 1]),
+                )
             else:
                 # Aim at the *closest reachable* cell of the cluster instead.
                 # A short-range sensor leaves one big frontier ring around
@@ -392,7 +415,6 @@ class InfrastructurePlanner(Node):
                 # by the cell nearest its centroid would put the goal on the
                 # far side of it - and let one distance cap reject the entire
                 # frontier while most of it was a few steps away.
-                cells = np.asarray(cluster, dtype=np.int64)
                 cluster_distances = lookup_travel_distances(
                     distances, cells[:, 1], cells[:, 0], factor
                 )
@@ -415,8 +437,8 @@ class InfrastructurePlanner(Node):
                     int(cells[closest, 0]),
                     int(cells[closest, 1]),
                 )
-            if distance < self.min_frontier_distance:
-                continue
+            # Utility is the whole cluster; cost is the walk to its nearest
+            # worthwhile cell. Both branches now pick that cell the same way.
             score = len(cluster) * math.exp(-distance / self.travel_decay)
             if score > best_score:
                 best_score = score

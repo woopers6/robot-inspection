@@ -115,6 +115,21 @@ class PointCloudToOccupancy(Node):
         # the obstacle returns many times over. They get their own budget so
         # a field full of clearing cannot crowd out the few real obstacles.
         self.declare_parameter('depth_max_free_rays_per_update', 4000)
+        # An obstacle cell is a count, not a latch. One bad stereo return -
+        # a grass blade, a dust mote, a rain streak, a sun-glare artefact -
+        # used to mark a cell occupied forever, because clearing rays were
+        # forbidden from overwriting OCCUPIED and nothing else ever wrote to
+        # it. On a noisy site that is a one-way ratchet: false obstacles only
+        # ever accumulate, and the robot slowly walls itself in.
+        #
+        # Instead each cell carries a small hit count. Obstacle returns raise
+        # it, rays that pass through lower it, and the cell is occupied while
+        # the count is at or above the threshold. Real structure is hit by
+        # many points every frame and sits at the ceiling immediately, so it
+        # still takes sustained contradicting evidence to clear a wall.
+        self.declare_parameter('obstacle_hits_to_occupy', 1)
+        self.declare_parameter('obstacle_hit_ceiling', 4)
+        self.declare_parameter('obstacle_miss_decay', 1)
         self.declare_parameter('depth_sensor_frame', '')
         self.declare_parameter('depth_update_period_sec', 0.5)
 
@@ -133,6 +148,15 @@ class PointCloudToOccupancy(Node):
         self.base_frame = self.get_parameter(
             'base_frame'
         ).get_parameter_value().string_value
+        self.hits_to_occupy = max(1, self.get_parameter(
+            'obstacle_hits_to_occupy'
+        ).get_parameter_value().integer_value)
+        self.hit_ceiling = max(self.hits_to_occupy, self.get_parameter(
+            'obstacle_hit_ceiling'
+        ).get_parameter_value().integer_value)
+        self.miss_decay = max(1, self.get_parameter(
+            'obstacle_miss_decay'
+        ).get_parameter_value().integer_value)
         self.accumulate = self.get_parameter(
             'accumulate'
         ).get_parameter_value().bool_value
@@ -157,6 +181,8 @@ class PointCloudToOccupancy(Node):
 
         # The accumulated grid: (min_x, min_y, numpy array) or None.
         self.grid = None
+        # Obstacle evidence per cell, same shape and origin as the grid.
+        self.hits = None
         self.grid_min_x = 0.0
         self.grid_min_y = 0.0
 
@@ -239,6 +265,7 @@ class PointCloudToOccupancy(Node):
             width = max(1, int(round((max_x - min_x) / self.resolution)))
             height = max(1, int(round((max_y - min_y) / self.resolution)))
             self.grid = np.full((height, width), UNKNOWN, dtype=np.int8)
+            self.hits = np.zeros((height, width), dtype=np.int8)
             self.grid_min_x = min_x
             self.grid_min_y = min_y
             return
@@ -264,13 +291,17 @@ class PointCloudToOccupancy(Node):
         new_width = max(1, int(round((new_max_x - new_min_x) / self.resolution)))
         new_height = max(1, int(round((new_max_y - new_min_y) / self.resolution)))
         grown = np.full((new_height, new_width), UNKNOWN, dtype=np.int8)
+        grown_hits = np.zeros((new_height, new_width), dtype=np.int8)
         offset_x = int(round((self.grid_min_x - new_min_x) / self.resolution))
         offset_y = int(round((self.grid_min_y - new_min_y) / self.resolution))
-        grown[
-            offset_y:offset_y + height,
-            offset_x:offset_x + width,
-        ] = self.grid
+        window = (
+            slice(offset_y, offset_y + height),
+            slice(offset_x, offset_x + width),
+        )
+        grown[window] = self.grid
+        grown_hits[window] = self.hits
         self.grid = grown
+        self.hits = grown_hits
         self.grid_min_x = new_min_x
         self.grid_min_y = new_min_y
 
@@ -387,6 +418,7 @@ class PointCloudToOccupancy(Node):
         source.last_update = now
         if not self.accumulate:
             self.grid = None
+            self.hits = None
 
         self.integrate(obstacles, free_ends, origin_x, origin_y)
         self.publish_map(
@@ -395,6 +427,12 @@ class PointCloudToOccupancy(Node):
 
     def integrate(self, obstacles, free_ends, origin_x, origin_y):
         extent = [point for point in (obstacles, free_ends) if len(point)]
+        if not extent:
+            # cloud_callback screens this out, but a sweep that returns
+            # neither an obstacle nor a clearing ray is a real outcome on
+            # some terrain, and it should be a no-op rather than a stack
+            # trace in whatever calls this next.
+            return
         span = np.vstack(extent)
         self.ensure_bounds(
             min(float(np.min(span[:, 0])), origin_x),
@@ -409,7 +447,7 @@ class PointCloudToOccupancy(Node):
             end_cell = self.world_to_cell(point[0], point[1])
             if not self.cell_in_bounds(end_cell):
                 continue
-            self.trace_free(origin_cell, end_cell)
+            self.trace_free(origin_cell, end_cell, include_end=False)
             occupied_cells.add(end_cell)
 
         # Rays that saw nothing clear their whole length and terminate in
@@ -420,23 +458,42 @@ class PointCloudToOccupancy(Node):
                 continue
             self.trace_free(origin_cell, end_cell)
 
+        # Endpoints last, so a cell that is an obstacle for one ray and a
+        # pass-through for another in the same sweep ends up occupied - the
+        # sensor that saw something wins over the one that saw nothing.
         for x, y in occupied_cells:
-            self.grid[y, x] = OCCUPIED
+            self.hits[y, x] = min(self.hits[y, x] + 1, self.hit_ceiling)
+            self.grid[y, x] = (
+                OCCUPIED if self.hits[y, x] >= self.hits_to_occupy else FREE
+            )
 
-    def trace_free(self, origin_cell, end_cell):
+    def trace_free(self, origin_cell, end_cell, include_end=True):
+        """Clear the cells a ray passed through on its way to end_cell.
+
+        ``include_end`` is False for a ray that ended *on* an obstacle: the
+        free part of that ray stops one cell short. Clearing the endpoint
+        too would spend a hit on the very cell the return just proved is
+        occupied, and the two would cancel out frame after frame.
+        """
         for cell in bresenham(
             origin_cell[0],
             origin_cell[1],
             end_cell[0],
             end_cell[1],
         ):
+            if not include_end and cell == end_cell:
+                break
             if not self.cell_in_bounds(cell):
                 break
-            # Never punch a hole through an obstacle another sensor - or an
-            # earlier observation - already reported. A depth ray skimming a
-            # wall must not erase that wall.
-            if self.grid[cell[1], cell[0]] != OCCUPIED:
-                self.grid[cell[1], cell[0]] = FREE
+            # Do not punch a hole through an obstacle on one ray: spend a
+            # hit instead. A depth ray skimming a wall costs that wall one
+            # count out of its ceiling and nothing more, while a cell that
+            # was only ever a noise return is back to free immediately.
+            x, y = cell
+            if self.hits[y, x] > 0:
+                self.hits[y, x] = max(int(self.hits[y, x]) - self.miss_decay, 0)
+            if self.hits[y, x] < self.hits_to_occupy:
+                self.grid[y, x] = FREE
 
     def publish_map(self, stamp, point_count, free_ray_count=0):
         height, width = self.grid.shape
