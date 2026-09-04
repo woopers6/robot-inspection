@@ -39,10 +39,30 @@ export WORKSPACE_ROOT
 export FIELD_CONFIG="${FIELD_CONFIG:-${WORKSPACE_ROOT}/config/field.env}"
 
 if [[ -f "${FIELD_CONFIG}" ]]; then
+  # field.env supplies defaults, not overrides. Sourcing it with `set -a`
+  # exports every key in it, which would silently clobber anything the
+  # caller put on the command line - and the caller is often the Windows
+  # bridge app passing TRIMBLE_WINDOWS_URL for the console it is actually
+  # running on. Remember the caller's values for the file's own keys and
+  # put them back afterwards, so the command line always wins.
+  CALLER_ENV=()
+  while IFS= read -r key; do
+    [[ -z "${key}" ]] && continue
+    if [[ -n "${!key+set}" ]]; then
+      CALLER_ENV+=("${key}=${!key}")
+    fi
+  done < <(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' \
+             "${FIELD_CONFIG}")
+
   set -a
   # shellcheck disable=SC1090
   source "${FIELD_CONFIG}"
   set +a
+
+  for kv in ${CALLER_ENV+"${CALLER_ENV[@]}"}; do
+    export "${kv?}"
+    echo "using ${kv%%=*} from the command line, not ${FIELD_CONFIG##*/}"
+  done
 else
   echo "Missing ${FIELD_CONFIG}"
   echo "Copy config/field.env.example to config/field.env and edit it."
@@ -67,6 +87,18 @@ mkdir -p "${ROS_LOG_DIR}"
 cd "${WORKSPACE_ROOT}"
 
 "${WORKSPACE_ROOT}/scripts/field_preflight.sh" "${MODE}"
+
+# RViz needs a display server. Started over SSH there is none, so it
+# aborts a few seconds in and prints a process-has-died error that reads
+# like the pipeline broke - when in fact only the viewer did. Drop it to
+# a one-line notice instead.
+enable_rviz="${ENABLE_RVIZ:-false}"
+if [[ "${enable_rviz}" == "true" && -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+  echo "NOTE: rviz is enabled but no display is attached (this is an SSH"
+  echo "      session). Skipping it; everything else runs as normal. To see"
+  echo "      the map, run rviz2 from a terminal on the Jetson's own screen."
+  enable_rviz=false
+fi
 
 cloud_recorder="${CLOUD_RECORDER:-false}"
 accumulate="${MAP_ACCUMULATE:-true}"
@@ -205,7 +237,7 @@ ARGS+=(
   fused_localization:="${fused_localization}"
   navx_imu:="${navx_imu}"
   cloud_recorder:="${cloud_recorder}"
-  rviz:="${ENABLE_RVIZ:-false}"
+  rviz:="${enable_rviz}"
 )
 
 exec ros2 launch defect_detection defect_detection.launch.xml "${ARGS[@]}"
