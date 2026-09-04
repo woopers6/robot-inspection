@@ -349,8 +349,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.server.app.enqueue_process_status(body)
             self.send_json(202, {'accepted': True})
             return
-            self.send_json(202, {'accepted': True})
-            return
         if self.path == '/ui/start':
             self.server.app.enqueue_ui_start()
             self.send_json(202, {'accepted': True})
@@ -400,6 +398,7 @@ class TrimblePerspectiveBridgeApp:
         'jetson_workspace': '~/ros2_ws',
         'jetson_mode': 'mission',
         'ssh_command': 'ssh',
+        'ssh_force_tty': False,
         'remote_start_command': '',
         'remote_stop_command': '',
         'perspective_exe': '',
@@ -775,7 +774,12 @@ class TrimblePerspectiveBridgeApp:
         self.update_logo()
 
     def read_variables(self):
-        data = {}
+        # Start from what is already loaded, not from an empty dict:
+        # settings that have no form field (ssh_force_tty, anything hand
+        # edited into the JSON) would otherwise be silently dropped the
+        # first time the operator pressed Start Mission.
+        data = dict(self.DEFAULTS)
+        data.update(self.config)
         for key, var in self.variables.items():
             value = var.get()
             if key == 'listen_port':
@@ -961,6 +965,8 @@ class TrimblePerspectiveBridgeApp:
     def start_system(self):
         try:
             self.save_config()
+            if not self.ssh_ready():
+                return
             self.jetson_ready = False
             self.jetson_status_var.set('Starting over SSH')
             self.set_state('Starting Jetson', 'Building and launching ROS over SSH')
@@ -977,6 +983,30 @@ class TrimblePerspectiveBridgeApp:
         except Exception as error:
             messagebox.showerror('Stop Error', str(error))
 
+    def ssh_ready(self):
+        """Stop before ssh turns a blank field into a confusing failure.
+
+        With either field empty the target becomes ``@`` or ``user@``,
+        and ssh reports a hostname error that reads nothing like "you
+        never filled in the Settings tab".
+        """
+        missing = [
+            label
+            for key, label in (
+                ('jetson_host', 'Jetson host/IP'),
+                ('jetson_user', 'Jetson SSH user'),
+            )
+            if not str(self.config.get(key, '')).strip()
+        ]
+        if not missing:
+            return True
+        detail = ' and '.join(missing) + ' is not set (Settings tab)'
+        self.jetson_status_var.set('Not configured')
+        self.set_state('Cannot Start', detail)
+        self.log(f'Start aborted: {detail}')
+        messagebox.showerror('Start Error', detail)
+        return False
+
     def run_jetson_start(self):
         command = self.remote_start_command()
         self.events.put(('log', f'Starting Jetson with: {command}'))
@@ -984,9 +1014,11 @@ class TrimblePerspectiveBridgeApp:
             self.jetson_process = subprocess.Popen(
                 command,
                 shell=True,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                bufsize=1,
             )
             assert self.jetson_process.stdout is not None
             for line in self.jetson_process.stdout:
@@ -995,6 +1027,14 @@ class TrimblePerspectiveBridgeApp:
                     break
             code = self.jetson_process.wait()
             self.events.put(('log', f'Jetson start command exited: {code}'))
+            if code == 255:
+                self.events.put((
+                    'log',
+                    'Exit 255 is ssh itself failing, not the Jetson: check '
+                    'the host/user, that the key is in the Jetson\'s '
+                    'authorized_keys, and that the host key is known '
+                    '(ssh once from a normal terminal to accept it).',
+                ))
         except Exception as error:
             self.events.put(('log', f'Jetson start failed: {error}'))
 
@@ -1017,17 +1057,24 @@ class TrimblePerspectiveBridgeApp:
             return configured.format(**self.command_values())
 
         values = self.command_values()
+        # PYTHONUNBUFFERED and stdbuf are what keep the Mission Log live.
+        # colcon and ros2 launch see a pipe, not a terminal, and default
+        # to block buffering: without these two the first output arrives
+        # a kilobyte late and the start looks dead.
         remote = (
             f'cd {values["jetson_workspace"]} && '
+            'export PYTHONUNBUFFERED=1; '
             'set +u; source /opt/ros/jazzy/setup.bash; set -u; '
-            'colcon build --symlink-install '
+            'stdbuf -oL -eL colcon build --symlink-install '
             '--packages-select defect_detection && '
             f'TRIMBLE_WINDOWS_BRIDGE=true '
             f'TRIMBLE_WINDOWS_URL={values["windows_url"]} '
             f'TRIMBLE_REFERENCE_SCAN_ON_START=true '
-            f'./scripts/run_field.sh {values["jetson_mode"]}'
+            f'stdbuf -oL -eL ./scripts/run_field.sh {values["jetson_mode"]}'
         )
-        return self.ssh_command(remote, interactive=True)
+        return self.ssh_command(
+            remote, interactive=bool(self.config.get('ssh_force_tty', False))
+        )
 
     def remote_stop_command(self):
         configured = self.config.get('remote_stop_command', '').strip()
@@ -1049,17 +1096,29 @@ class TrimblePerspectiveBridgeApp:
         return f'{self.config["jetson_user"]}@{self.config["jetson_host"]}'
 
     def ssh_command(self, remote_command, interactive=False):
-        """Build an ssh invocation.
+        """Build an ssh invocation that can never hang invisibly.
 
-        ``interactive`` adds -tt, which forces a pseudo-terminal on the
-        remote side. Without it colcon and the ROS launcher see a pipe,
-        switch to block buffering, and their output does not reach this
-        app until whole kilobytes have accumulated - which looks exactly
-        like a start that silently did nothing.
+        This app is launched by pythonw, which has no console. Any ssh
+        prompt - a password, a passphrase, an unknown host key - is
+        written to a terminal that does not exist, so the process waits
+        forever and the operator sees a Start Mission button that did
+        nothing at all. BatchMode turns every one of those prompts into
+        an error message that lands in the Mission Log instead.
+
+        ``interactive`` forces a remote pseudo-terminal. It is off by
+        default: -tt makes the *local* ssh client drive the console, and
+        under pythonw there is no console to drive. Remote block
+        buffering, the reason -tt was tempting, is fixed on the remote
+        side instead - see remote_start_command.
         """
         flags = ' -tt' if interactive else ''
+        options = (
+            ' -o BatchMode=yes'
+            ' -o ConnectTimeout=10'
+            ' -o ServerAliveInterval=15'
+        )
         return (
-            f'{self.config["ssh_command"]}{flags} {self.ssh_target()} '
+            f'{self.config["ssh_command"]}{flags}{options} {self.ssh_target()} '
             f'"{remote_command}"'
         )
 
@@ -1069,6 +1128,7 @@ class TrimblePerspectiveBridgeApp:
                 command,
                 shell=True,
                 check=False,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
             )
