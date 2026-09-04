@@ -6,8 +6,8 @@ cd /d "%APP_DIR%"
 
 where pyw.exe >nul 2>nul
 if %errorlevel%==0 (
-    start "" pyw.exe "%APP_DIR%windows_app.py"
+    start "" pyw.exe "%APP_DIR%console_app.py"
     exit /b 0
 )
 
-start "" py.exe "%APP_DIR%windows_app.py"
+start "" py.exe "%APP_DIR%console_app.py"

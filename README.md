@@ -2,7 +2,8 @@
 
 ROS 2 workspace for Boston Dynamics Spot: the robot maps a site with its
 built-in depth cameras, works out the best places to scan from the map it
-built, triggers a Trimble X7 scan at each, and walks back to where it started.
+built, parks at each and asks the operator for a laser scan, then walks back
+to where it started.
 
 ```bash
 cp config/field.env.example config/field.env   # set SPOT_IP + credentials
@@ -44,7 +45,7 @@ depends only on the shape of the map. Phase 1 sweeps a bounded radius, always
 taking the frontier with the best payoff-per-metre. Phase 2 runs once the map
 is as good as it will get, scoring free cells by *openness* × *centrality*.
 
-**The Trimble never closes the loop.** The X7 writes to its own SD card and
+**The scanner never closes the loop.** The X7 writes to its own SD card and
 nothing it produces feeds localization, mapping, or planning. The operator
 uploads the E57 at the end, once the robot is home.
 
@@ -116,7 +117,7 @@ The scan phase is operator-paced and waits indefinitely by default.
 ## Scan planning
 
 Stations are chosen as a **chain**, not as the top few cells on the map,
-because the clouds have to register to each other in Perspective afterwards.
+because the clouds have to register to each other afterwards.
 Each must clear two gates against the previous station (and the first against
 the start pose, where the reference scan is taken):
 
@@ -135,11 +136,11 @@ still fails, the chain just ends and `/infrastructure/planner_status` says what
 the best rejected vantage managed, so the thresholds can be calibrated against
 the real site.
 
-These are geometric heuristics on a 2D map, not a promise that Perspective
-will register the pair. `SCAN_MIN_SHARED_VIEW_FRACTION` is the first knob to
+These are geometric heuristics on a 2D map, not a promise that the
+registration will succeed. `SCAN_MIN_SHARED_VIEW_FRACTION` is the first knob to
 touch. **On an open site the chain will often stop after one station** — the
 gate keys on structure the map saw within 3.5 m while the X7 sees far past
-that, and loosening it buys scans Perspective cannot merge.
+that, and loosening it buys scans that will not merge.
 
 At each vantage the robot holds position and **waits for a human** to press
 *"Next scan location"* in the Windows console. It does not advance on a file
@@ -184,7 +185,7 @@ written to a journal:
 the same frame maths a real run does, checked against Spot's own live snapshot
 of where its body is. So a test run exercises the whole chain a field run
 depends on — credentials, clock sync, all five cameras, the map, the planners,
-the frame conversion, the Trimble round trip — and stops one call short.
+the frame conversion, the console round trip — and stops one call short.
 
 **What makes it safe is that no lease is ever taken.** Without a lease Spot's
 firmware rejects motion commands outright, so this is a structural guarantee
@@ -246,9 +247,10 @@ SDK — so a session copies off the Jetson and opens on any laptop.
 
 ## Windows console
 
-Trimble Perspective only runs on Windows. There are two Windows jobs — the
-**scanner console** (Perspective, on the X7's Wi-Fi) and the **robot console**
-(the bridge app, on Spot's Wi-Fi) — and one radio cannot be on both networks.
+Scanning software runs on Windows. There are two Windows jobs — the
+**scanner console** (your scanner's own software, on the X7's Wi-Fi) and the
+**robot console** (this project's app, on Spot's Wi-Fi) — and one radio
+cannot be on both networks.
 So either one machine with a USB Wi-Fi dongle, or two Windows tablets with one
 job each. **Spot is the link to the robot** either way: the Jetson is wired to
 its payload port and there is no field router. See
@@ -257,8 +259,8 @@ its payload port and there is no field router. See
 Install Python 3.12, then:
 
 ```text
-tools\trimble_perspective_bridge\Install Windows Dependencies.bat
-py tools\trimble_perspective_bridge\windows_app.py
+tools\robot_console\Install Windows Dependencies.bat
+py tools\robot_console\console_app.py
 ```
 
 `Start Mission` SSHes into the Jetson and launches the stack. `Next scan

@@ -59,7 +59,7 @@ def visible_landmarks(free, occupied, cell, resolution, max_range_m, ray_count):
 
     Casts ``ray_count`` rays out to ``max_range_m`` and keeps the first
     occupied cell each one lands on - the outline of whatever surrounds the
-    station, which is exactly the geometry Trimble Perspective has to match
+    station, which is exactly the geometry the registration software has to match
     between two clouds. Rays are stopped by anything that is not known-free,
     so an unmapped gap never counts as a clear line of sight: a landmark is
     only claimed when the sightline to it was actually observed.
@@ -260,8 +260,9 @@ class ScanPlanner(Node):
         # purpose: 0.25 m is well inside the arrival tolerance and makes the
         # bounded Dijkstra cheap.
         self.declare_parameter('travel_grid_resolution_m', 0.25)
-        # Shared-landmark gate for cloud-to-cloud registration in Trimble
-        # Perspective. Landmarks are found by raycasting the occupancy map
+        # Shared-landmark gate for cloud-to-cloud registration in whatever
+        # software the scans are registered in. Landmarks are found by
+        # raycasting the occupancy map
         # from each station out to landmark_range_m. Two consecutive stations
         # must then have at least min_shared_view_fraction of their view of
         # the site in common (the usual field rule of thumb for a
@@ -273,9 +274,10 @@ class ScanPlanner(Node):
         #
         # The spread gate is the strictest of the four and the first one to
         # relax if the chain keeps stopping early on a site whose 2D outline
-        # is genuinely near-linear (a long corridor, a pipe rack) - the X7's
-        # clouds carry vertical structure the occupancy map has flattened
-        # away, so Perspective has more to work with there than this does.
+        # is genuinely near-linear (a long corridor, a pipe rack) - the
+        # scanner's clouds carry vertical structure the occupancy map has
+        # flattened away, so the registration has more to work with there
+        # than this does.
         self.declare_parameter('landmark_range_m', 20.0)
         self.declare_parameter('landmark_ray_count', 180)
         self.declare_parameter('min_shared_view_fraction', 0.30)
@@ -284,7 +286,7 @@ class ScanPlanner(Node):
         self.declare_parameter('min_shared_bearing_sectors', 3)
         self.declare_parameter('landmark_sector_count', 12)
         # True when a reference scan is taken at the mission start pose (the
-        # Trimble bridge's default). The first station then has to share
+        # console bridge's default). The first station then has to share
         # landmarks with that start pose too, not merely be within reach of
         # it, so the whole run chains back to the anchor scan.
         self.declare_parameter('reference_scan_at_start', True)

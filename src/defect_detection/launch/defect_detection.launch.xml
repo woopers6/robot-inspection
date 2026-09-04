@@ -260,11 +260,11 @@
   <arg name="arrival_position_tolerance_m" default="0.35"/>
   <arg name="arrival_yaw_tolerance_rad" default="0.45"/>
   <arg name="arrival_stable_sec" default="1.5"/>
-  <arg name="trimble_windows_bridge" default="false"
-       description="Notify the Windows Perspective bridge about scan requests and waypoint arrivals."/>
-  <arg name="trimble_windows_url" default="http://127.0.0.1:8765"/>
-  <arg name="trimble_reference_scan_on_start" default="true"/>
-  <arg name="trimble_scan_timeout_sec" default="0.0"
+  <arg name="operator_console_bridge" default="false"
+       description="Notify the Windows robot console about scan requests and waypoint arrivals. The console is scanner-agnostic; it hands off to whatever scanning software the operator runs."/>
+  <arg name="operator_console_url" default="http://127.0.0.1:8765"/>
+  <arg name="operator_console_reference_scan_on_start" default="true"/>
+  <arg name="operator_console_scan_timeout_sec" default="0.0"
        description="0 = wait for the operator's 'Next scan location' release; above zero auto-releases the robot after that many seconds."/>
 
   <!-- The depth source. Fetches all five depth images in one RPC, deprojects
@@ -570,12 +570,12 @@
            value="$(var record_turn_speed_radps)"/>
   </node>
 
-  <node if="$(var trimble_windows_bridge)"
+  <node if="$(var operator_console_bridge)"
         pkg="defect_detection"
-        exec="trimble_windows_bridge"
-        name="trimble_windows_bridge"
+        exec="operator_console_bridge"
+        name="operator_console_bridge"
         output="screen">
-    <param name="windows_url" value="$(var trimble_windows_url)"/>
+    <param name="windows_url" value="$(var operator_console_url)"/>
     <param name="scan_required_topic" value="$(var scan_required_topic)"/>
     <param name="scan_reason_topic" value="$(var scan_reason_topic)"/>
     <param name="waypoint_arrived_topic" value="$(var waypoint_arrived_topic)"/>
@@ -583,10 +583,10 @@
     <param name="navigation_status_topic"
            value="/infrastructure/navigation_status"/>
     <param name="request_reference_scan_on_start"
-           value="$(var trimble_reference_scan_on_start)"/>
+           value="$(var operator_console_reference_scan_on_start)"/>
     <param name="scan_complete_topic" value="$(var scan_complete_topic)"/>
     <param name="upload_complete_topic"
            value="$(var mission_upload_complete_topic)"/>
-    <param name="scan_timeout_sec" value="$(var trimble_scan_timeout_sec)"/>
+    <param name="scan_timeout_sec" value="$(var operator_console_scan_timeout_sec)"/>
   </node>
 </launch>

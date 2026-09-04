@@ -55,7 +55,7 @@ def estimated_travel_sec(distance, turn, walk_speed, turn_speed, ceiling):
     """How long a withheld walk would plausibly have taken.
 
     Pacing a recorded run at roughly robot speed is the point of recording
-    it: it keeps the scan gate, the Trimble round trip and the mission
+    it: it keeps the scan gate, the console round trip and the mission
     timeouts under the same timing pressure they meet in the field. The
     ceiling is the arrival timeout, so a recorded leg can never outlast the
     one it stands in for.

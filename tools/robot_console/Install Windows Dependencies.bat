@@ -17,5 +17,5 @@ py.exe -m pip install -r "%APP_DIR%requirements-windows.txt"
 
 echo.
 echo Windows bridge dependencies installed.
-echo You can now run "Launch Trimble Bridge.bat".
+echo You can now run "Launch Robot Console.bat".
 pause

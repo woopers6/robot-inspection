@@ -41,8 +41,8 @@ setup(
             'defect_detection.field.pointcloud_to_occupancy:main',
             'cloud_recorder = '
             'defect_detection.field.cloud_recorder:main',
-            'trimble_windows_bridge = '
-            'defect_detection.field.trimble_windows_bridge:main',
+            'operator_console_bridge = '
+            'defect_detection.field.operator_console_bridge:main',
             'infrastructure_planner = '
             'defect_detection.field.infrastructure_planner:main',
             'scan_planner = '

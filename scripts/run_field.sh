@@ -7,14 +7,14 @@ usage() {
   echo "  mission   The field pipeline: Spot's own five stereo depth cameras"
   echo "            build the map, the planner explores frontiers to map a"
   echo "            bounded radius, the scan planner picks the best vantages"
-  echo "            and triggers the Trimble X7 there, and the robot walks"
+  echo "            and triggers the scanner there, and the robot walks"
   echo "            back to its start pose before waiting for the E57."
   echo "  test      The whole mission with the legs left out. Spot is"
   echo "            connected for real and its cameras build a real map, but"
   echo "            every motion command is written to a journal instead of"
   echo "            being sent. No lease is taken, so the robot cannot move."
   echo "  bench     Reduced bringup: no map, no planners, no mission. For"
-  echo "            checking the robot link and the Trimble console."
+  echo "            checking the robot link and the operator console."
   echo
   echo "Motion stays off until ROBOT_GOAL_BRIDGE=true in config/field.env,"
   echo "and test mode keeps it off whatever config/field.env says."
@@ -42,7 +42,7 @@ if [[ -f "${FIELD_CONFIG}" ]]; then
   # field.env supplies defaults, not overrides. Sourcing it with `set -a`
   # exports every key in it, which would silently clobber anything the
   # caller put on the command line - and the caller is often the Windows
-  # bridge app passing TRIMBLE_WINDOWS_URL for the console it is actually
+  # console app passing OPERATOR_CONSOLE_URL for the machine it is actually
   # running on. Remember the caller's values for the file's own keys and
   # put them back afterwards, so the command line always wins.
   CALLER_ENV=()
@@ -68,6 +68,23 @@ else
   echo "Copy config/field.env.example to config/field.env and edit it."
   exit 1
 fi
+
+# The console used to be named for one scanner vendor. These are the old
+# environment names; a field.env that still uses them keeps working, and
+# says so once rather than silently doing nothing.
+declare -A RENAMED=(
+  [TRIMBLE_WINDOWS_BRIDGE]=OPERATOR_CONSOLE_BRIDGE
+  [TRIMBLE_WINDOWS_URL]=OPERATOR_CONSOLE_URL
+  [TRIMBLE_REFERENCE_SCAN_ON_START]=OPERATOR_CONSOLE_REFERENCE_SCAN_ON_START
+  [TRIMBLE_SCAN_TIMEOUT_SEC]=OPERATOR_CONSOLE_SCAN_TIMEOUT_SEC
+)
+for old_name in "${!RENAMED[@]}"; do
+  new_name="${RENAMED[${old_name}]}"
+  if [[ -n "${!old_name:-}" && -z "${!new_name:-}" ]]; then
+    export "${new_name}=${!old_name}"
+    echo "NOTE: ${old_name} is now ${new_name}; using it, but rename it in field.env"
+  fi
+done
 
 set +u
 source /opt/ros/jazzy/setup.bash
@@ -185,8 +202,8 @@ FORWARD=(
   spot_depth_min_height_m spot_depth_max_height_m spot_depth_standing_height_m
   spot_depth_ground_slope_tolerance spot_depth_publish_free_rays spot_depth_free_ray_decimate
   spot_depth_max_free_rays_per_cloud spot_depth_publish_source_index spot_payload_guid
-  spot_payload_secret navigation_base_frame trimble_windows_bridge
-  trimble_windows_url trimble_reference_scan_on_start map_depth_points_topic
+  spot_payload_secret navigation_base_frame operator_console_bridge
+  operator_console_url operator_console_reference_scan_on_start map_depth_points_topic
   map_depth_max_range_m map_depth_min_z map_depth_max_z
   map_depth_max_free_rays_per_update map_depth_sensor_frame navigation_target_frame
   infrastructure_goal_cooldown_sec exploration_radius_m exploration_use_travel_distance
@@ -201,7 +218,7 @@ FORWARD=(
   spot_odom_topic navx_mode navx_imu_topic
   navx_input_imu_topic navx_serial_port navx_serial_baud
   mission_summary_path mission_max_stations mission_max_excursion_m
-  mission_duration_sec mission_home_position_tolerance_m trimble_scan_timeout_sec
+  mission_duration_sec mission_home_position_tolerance_m operator_console_scan_timeout_sec
   robot_goal_bridge robot_goal_backend spot_command_url
   spot_ip spot_username spot_password
   spot_command_frame spot_goal_duration_sec spot_arrival_timeout_sec

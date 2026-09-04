@@ -18,7 +18,7 @@ Wi‑Fi networks:
 
 | | **Jetson** (rides on Spot) | **Scanner console** | **Robot console** |
 |---|---|---|---|
-| Runs | mapping, planning, driving Spot | Trimble **Perspective** | the **bridge app** |
+| Runs | mapping, planning, driving Spot | Trimble **Perspective** | the **robot console** |
 | Talks to | Spot, over the payload port | the **X7**, over its own Wi‑Fi | the **Jetson**, over Spot's Wi‑Fi |
 
 **You can do those two jobs on one machine or on two** — that is
@@ -67,7 +67,7 @@ back.
 0. **A login on the Jetson** — if it has never been set up, this needs a monitor
    and keyboard, or a USB cable. Do it at a desk before the Jetson goes on Spot.
 1. **Jetson** — download the code and install the robot software (most of the work).
-2. **Robot console** — download the code and install the bridge app.
+2. **Robot console** — download the code and install the robot console app.
 3. **Network** — the Jetson is wired to Spot; the robot console joins Spot's
    Wi‑Fi. This is where you choose Option A or Option B.
 4. **First run** — test with no hardware, then a supervised real mission.
@@ -83,7 +83,7 @@ This is the most common source of confusion, so keep it straight:
 
 > **The entire robot pipeline — ROS, mapping, planning, Spot, the cameras —
 > runs on the JETSON. Windows runs ONLY the consoles (Trimble Perspective and
-> the bridge app). No part of the ROS pipeline runs on Windows.**
+> the robot console app). No part of the ROS pipeline runs on Windows.**
 
 | Software | **Jetson** (Ubuntu, on Spot) | **Windows** |
 |---|:---:|:---:|
@@ -93,7 +93,7 @@ This is the most common source of confusion, so keep it straight:
 | `colcon build` of this project | ✅ | ❌ |
 | **Trimble Perspective** (vendor app) | ❌ | ✅ |
 | **Python 3.12 for Windows** + bridge‑app deps | ❌ | ✅ |
-| This project's code (git clone) | ✅ full workspace | ✅ only the `tools/trimble_perspective_bridge` folder is used |
+| This project's code (git clone) | ✅ full workspace | ✅ only the `tools/robot_console` folder is used |
 
 In one line: **anything about ROS / Spot / the cameras → Jetson only. Anything
 about Trimble Perspective → Windows only.** The two machines just message each
@@ -117,10 +117,10 @@ use them in three places and nowhere else:
 | Where | What it needs |
 |---|---|
 | `sudo` on the Jetson | the **password**, every time — this never goes away |
-| `jetson_user` in the bridge app | the **username** only |
+| `jetson_user` in the robot console app | the **username** only |
 | SSH from the robot console | **neither**, after [step 6](#step-6--set-up-passwordless-ssh-from-the-console-to-the-jetson) installs a key |
 
-That last row is the one that confuses people: **the bridge app never gets a
+That last row is the one that confuses people: **the robot console app never gets a
 password.** It authenticates with an SSH key instead, which is why step 6
 exists. The password is for you, sitting in front of a terminal, running
 `sudo`.
@@ -165,7 +165,7 @@ this cable still gets you in.
 > kit feature. If yours does not, you need a monitor and keyboard.
 
 **Write the username and password down somewhere you will still have in six
-months.** The username goes into the bridge app. The password is unrecoverable
+months.** The username goes into the robot console app. The password is unrecoverable
 without physical access and a recovery boot.
 
 #### If somebody already set it up but the password is lost
@@ -275,7 +275,7 @@ so if you use them too, there is nothing to edit.
 
 > **Why fixed and not DHCP?** Both machines have to find each other by address
 > every time the stack starts. If the Jetson's address moves, `jetson_host` in
-> the bridge app is wrong and **Start Mission** stops working, usually in a
+> the robot console app is wrong and **Start Mission** stops working, usually in a
 > field, usually with no screen attached to the Jetson.
 
 On the Jetson, find the wired interface and give it a static address:
@@ -474,7 +474,7 @@ nano config/field.env            # or any editor
 
 At minimum, set:
 - `SPOT_IP`, `SPOT_USERNAME`, `SPOT_PASSWORD` — how to reach and log into Spot.
-- `TRIMBLE_WINDOWS_URL` — the robot console on Spot's Wi‑Fi, e.g.
+- `OPERATOR_CONSOLE_URL` — the robot console on Spot's Wi‑Fi, e.g.
   `http://192.168.80.20:8765`
   (you'll finalize this in Part 3).
 
@@ -510,15 +510,20 @@ Spot cannot move. See [§4.0](#40-rehearse-indoors--test-mode).
 
 ---
 
-## Part 2 — Set up the robot console (the bridge app)
+## Part 2 — Set up the robot console
 
-This machine runs Trimble Perspective (which you already have) plus our small
-**bridge app** — and **nothing from Part 1**: no ROS, no Spot SDK, no camera
-driver, no `colcon build`. Just Perspective, Python 3.12, and the bridge.
+This machine runs our small **robot console** app — and **nothing from
+Part 1**: no ROS, no Spot SDK, no camera driver, no `colcon build`. Just
+Python 3.12 and the console.
+
+In Option A it also runs Trimble Perspective, but that is a separate program
+the console does not talk to. The console never drives the scanner: it tells
+you when the robot wants a scan, and watches the folder Perspective exports
+into. Any scanner would work the same way.
 
 ### 2.0 Get the code onto the robot console
 
-The bridge app is part of the same project, so you need the code here too. Two
+The robot console app is part of the same project, so you need the code here too. Two
 easy ways:
 
 - **Easiest:** on the GitHub page, click the green **Code ▸ Download ZIP**, then
@@ -535,16 +540,16 @@ easy ways:
 2. **Python 3.12 for Windows** from [python.org](https://www.python.org/). During
    install, **tick "Add python.exe to PATH."**
 
-### 2.2 Install and start the bridge app
+### 2.2 Install and start the robot console app
 
 In a Command Prompt, go into the folder you just downloaded, then:
 
 ```text
-cd tools\trimble_perspective_bridge
+cd tools\robot_console
 "Install Windows Dependencies.bat"
-py windows_app.py
+py console_app.py
 ```
-(or just double‑click **`Launch Trimble Bridge.bat`**.)
+(or just double‑click **`Launch Robot Console.bat`**.)
 
 **✅ Success check:** a window titled "TxDOT Inspection Console"
 opens, and a browser dashboard appears at `http://127.0.0.1:8765`.
@@ -563,7 +568,7 @@ In the app's **Settings** tab:
 | `mission_output_dir` | where the final E57 file is saved |
 | `auto_transfer` | **off** — scans stay on the scanner's SD card |
 | `export_dir` | **Option A only** — Perspective's scan export folder. Leave it alone in Option B; this machine cannot see the scanner tablet's disk. |
-| `perspective_exe` | **Option A only** — lets the app launch Perspective. Blank in Option B. |
+| `scanner_exe` | **Option A only** — lets the app launch Perspective. Blank in Option B. |
 
 ### 2.4 Leave the network settings for Part 3
 
@@ -609,7 +614,7 @@ options:
 ### Step 1 — Choose Option A or Option B
 
 There are two Windows jobs — **scanner console** (Perspective, on the X7's
-Wi‑Fi) and **robot console** (the bridge app, on Spot's Wi‑Fi). One radio cannot
+Wi‑Fi) and **robot console** (the robot console app, on Spot's Wi‑Fi). One radio cannot
 do both.
 
 **Option A — one machine, two radios.** Built‑in radio stays on the X7; a USB
@@ -627,8 +632,8 @@ plug in.
 ```text
 [ X7 ] ~~scanner Wi-Fi~~ [ Tablet A: Perspective ]
 
-                         [ Tablet B: bridge app ] ~~Spot's Wi-Fi~~ [ Spot ] --wired-- [ Jetson ]
-                              192.168.80.20                         .80.3/.50.3       192.168.50.5
+                         [ Tablet B: robot console ] ~~Spot's Wi-Fi~~ [ Spot ] --wired-- [ Jetson ]
+                             192.168.80.20                        .80.3/.50.3       192.168.50.5
 ```
 
 **Take Option B if you already own two Windows tablets.** One radio doing one
@@ -637,10 +642,10 @@ to source. Take Option A if you would rather carry one machine and watch one
 screen, or you want the export‑folder automation.
 
 In Option B the two tablets **cannot see each other**, and that is fine: in the
-operator‑paced flow the bridge needs nothing from Perspective while the mission
+operator‑paced flow the console needs nothing from Perspective while the mission
 runs. Tablet B says a scan is wanted, you take it on tablet A, you press **Next
 scan location** on tablet B. *You* are the link. What you give up: `export_dir`,
-`advance_on_file_export`, `auto_transfer` and `perspective_exe` (all off or
+`advance_on_file_export`, `auto_transfer` and `scanner_exe` (all off or
 blank by default anyway), and the final E57 needs carrying across on a USB
 stick.
 
@@ -681,7 +686,7 @@ systemctl is-active ssh          # prints: active
 ssh $USER@192.168.50.5 "echo ok"      # prints: ok (asks for your password)
 ```
 
-The bridge app needs your Jetson **username** — the one from [§1.0](#10-get-a-login-on-the-jetson-do-this-first). `whoami` prints it if you have forgotten.
+The robot console app needs your Jetson **username** — the one from [§1.0](#10-get-a-login-on-the-jetson-do-this-first). `whoami` prints it if you have forgotten.
 
 ---
 
@@ -774,14 +779,14 @@ step 7.
 
 ### Step 6 — Set up passwordless SSH from the console to the Jetson
 
-**Do not skip this.** The bridge app runs `ssh` without a terminal attached, so
+**Do not skip this.** The robot console app runs `ssh` without a terminal attached, so
 a password prompt has nothing to type into — **Start Mission** would hang with
 no error. It needs a key.
 
 **On the robot console**, in a **normal PowerShell — not "Run as
 administrator"**. Elevating can switch you to a different Windows account with
 a different `C:\Users\...` profile and therefore a different `.ssh` folder. A
-key made in the elevated prompt is invisible to the bridge app, which runs as
+key made in the elevated prompt is invisible to the robot console app, which runs as
 the ordinary interactive user. Confirm which account you are before you start,
 and use that same one to launch the app:
 
@@ -827,7 +832,7 @@ one line per key and the permissions above are right.
 
 ### Step 7 — Point the two machines at each other
 
-**On the robot console**, in the bridge app's **Settings** tab:
+**On the robot console**, in the robot console app's **Settings** tab:
 
 | Setting | Value |
 |---|---|
@@ -839,7 +844,7 @@ one line per key and the permissions above are right.
 **On the Jetson**, in `config/field.env`:
 
 ```bash
-TRIMBLE_WINDOWS_URL=http://192.168.80.20:8765   # the console's address, step 4
+OPERATOR_CONSOLE_URL=http://192.168.80.20:8765   # the console's address, step 4
 ```
 
 Both machines now know where the other one is. These two values are the whole
@@ -853,7 +858,7 @@ Windows blocks the Jetson silently otherwise. In an **Administrator**
 PowerShell on the robot console:
 
 ```powershell
-New-NetFirewallRule -DisplayName "Trimble Bridge" -Direction Inbound `
+New-NetFirewallRule -DisplayName "Robot Console" -Direction Inbound `
   -LocalPort 8765 -Protocol TCP -Action Allow
 ```
 
@@ -861,7 +866,7 @@ New-NetFirewallRule -DisplayName "Trimble Bridge" -Direction Inbound `
 
 ### Step 9 — Prove both directions work
 
-Start the bridge app on the robot console, then run both of these. **Do this on
+Start the robot console app on the robot console, then run both of these. **Do this on
 the bench, before the robot goes anywhere.**
 
 **From the Jetson → console:**
@@ -936,7 +941,7 @@ power on its motors either.
 
 What this catches, on a bench, in minutes: wrong credentials, an unsynced
 clock, a camera that isn't streaming, a map that comes out mirrored, a planner
-that proposes nonsense, a Trimble console that can't be reached. All the
+that proposes nonsense, a robot console that cannot be reached. All the
 things that are miserable to debug in a field.
 
 Three things to know:
@@ -946,13 +951,13 @@ Three things to know:
 - Mission‑end conditions that depend on travel (`MISSION_MAX_EXCURSION_M`)
   never trip. Set `MISSION_MAX_STATIONS` to a small number so the run ends,
   or just Ctrl‑C when you've seen enough.
-- The scan phase is real. If `TRIMBLE_WINDOWS_BRIDGE=true`, the X7 **will be
+- The scan phase is real. If `OPERATOR_CONSOLE_BRIDGE=true`, the X7 **will be
   told to scan**, from wherever it happens to be standing. Set it to `false`
   if you only want to rehearse the robot half.
 
 ### 4.1 Walk it yourself
 
-1. **Robot console:** open Perspective, then start the bridge app.
+1. **Robot console:** open Perspective, then start the robot console app.
 2. **Jetson:** run the mission with **motion turned off**:
    ```bash
    ROBOT_GOAL_BRIDGE=false ./scripts/run_field.sh mission
@@ -967,7 +972,7 @@ Three things to know:
    ```
 4. **How scanning works:** when the robot reaches a chosen spot it **parks and
    waits** — it will *not* move on by itself. You take the scan in Perspective,
-   then press **"Next scan location"** in the bridge app to release it to the
+   then press **"Next scan location"** in the robot console app to release it to the
    next spot. (This is by design — the operator paces the scans.)
 5. **Only when all of that is clean**, enable real driving:
    ```bash
@@ -994,7 +999,7 @@ ROBOT_GOAL_BRIDGE=true ROBOT_GOAL_BACKEND=spot_sdk ./scripts/run_field.sh missio
 ```
 
 The only other mode is `./scripts/run_field.sh bench`: brings up the robot link
-and the Trimble console with no mapping, planning or mission, for checking the
+and the robot console with no mapping, planning or mission, for checking the
 wiring. Run `./scripts/run_field.sh --help` for the details.
 
 `test` mode ignores whatever `ROBOT_GOAL_BRIDGE` and `ROBOT_GOAL_BACKEND` say
@@ -1017,7 +1022,7 @@ with a personal access token, or use the Download‑ZIP option.
 it names the missing piece.
 
 **The robot never moves to the next scan spot** — that's *expected*. It waits
-for you to press **"Next scan location"** in the bridge app. If pressing it does
+for you to press **"Next scan location"** in the robot console app. If pressing it does
 nothing, the Jetson can't reach the robot console: on the Jetson, check
 `curl http://<robot-console-ip>:8765/status` returns JSON with a `scans_completed`
 number. If that fails, revisit [Part 3 step 9](#step-9--prove-both-directions-work) and

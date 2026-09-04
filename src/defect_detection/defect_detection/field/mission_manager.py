@@ -37,7 +37,7 @@ class MissionManager(Node):
     takes the X7 scans there; once scanning reports done, it walks the
     robot back along the stations it already visited to the pose it started
     from, and holds the mission open until the operator has uploaded the
-    Trimble E57 that stayed on the scanner's SD card during the run.
+    E57 that stayed on the scanner's own storage during the run.
 
     The lifecycle is EXPLORING -> SCANNING -> RETURNING -> AWAITING_UPLOAD
     -> COMPLETE.
@@ -390,7 +390,7 @@ class MissionManager(Node):
         self.state = AWAITING_UPLOAD
         self.write_summary()
         self.get_logger().info(
-            'Back at the mission start pose. Waiting for the Trimble E57 '
+            'Back at the mission start pose. Waiting for the scanner E57 '
             'upload before closing the mission.'
         )
 

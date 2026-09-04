@@ -26,10 +26,10 @@ def post_json(url, payload, timeout_sec):
         return response.status, response.read().decode('utf-8')
 
 
-class TrimbleWindowsBridge(Node):
+class OperatorConsoleBridge(Node):
 
     def __init__(self):
-        super().__init__('trimble_windows_bridge')
+        super().__init__('operator_console_bridge')
 
         self.declare_parameter('windows_url', 'http://127.0.0.1:8765')
         self.declare_parameter('scan_required_topic', '/mission/scan_required')
@@ -58,7 +58,7 @@ class TrimbleWindowsBridge(Node):
         # to add a safety net that releases the robot after that many seconds.
         self.declare_parameter('scan_timeout_sec', 0.0)
         # Closes the mission once the operator has filed the E57 that the
-        # Trimble held on its SD card for the whole run.
+        # scanner held on its own storage for the whole run.
         self.declare_parameter('upload_complete_topic', '/mission/upload_complete')
 
         self.windows_url = self.get_parameter(
@@ -163,12 +163,12 @@ class TrimbleWindowsBridge(Node):
             max(0.5, status_poll_period),
             self.poll_scan_status,
         )
-        self.get_logger().info(f'Windows Trimble bridge targeting {self.windows_url}')
+        self.get_logger().info(f'Operator console bridge targeting {self.windows_url}')
         self.post(
             '/jetson_ready',
             {
                 'status': 'ros_started',
-                'node': 'trimble_windows_bridge',
+                'node': 'operator_console_bridge',
             },
         )
         self.post_status('Jetson Ready', 'ROS stack started')
@@ -285,7 +285,7 @@ class TrimbleWindowsBridge(Node):
                 and completed != self.scans_completed
             ):
                 self.scans_completed = completed
-                self.publish_scan_complete('Trimble reported the scan finished')
+                self.publish_scan_complete('the console reported the scan finished')
                 return
 
         if (
@@ -319,7 +319,7 @@ class TrimbleWindowsBridge(Node):
 
 def main(args=None):
     rclpy.init(args=args)
-    node = TrimbleWindowsBridge()
+    node = OperatorConsoleBridge()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

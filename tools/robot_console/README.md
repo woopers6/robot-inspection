@@ -1,0 +1,114 @@
+# Robot Console (Windows)
+
+The Windows companion app for the Jetson ROS pipeline. It starts and stops the
+robot, shows what the robot is doing, and asks the operator for a scan when the
+robot reaches a vantage. The Jetson stays focused on ROS 2 — depth-camera
+localization, mapping, and robot goals.
+
+**It does not talk to any scanner.** There is no scanner SDK, API, or vendor
+integration here. The console can launch your scanning software's `.exe` as a
+convenience and it watches the folder that software exports into, but the scan
+itself is entirely the operator's job. A Trimble X7 is what this project was
+built around; a Faro or a Leica would work the same way.
+
+It provides:
+
+- A small Tkinter UI, plus a browser dashboard on the same port.
+- One button to SSH into the Jetson, build, and launch ROS.
+- One button to stop ROS on the Jetson.
+- HTTP endpoints the Jetson calls:
+  - `POST /scan_request`
+  - `POST /waypoint_arrived`
+  - `POST /jetson_ready`
+  - `POST /process_status`
+  - `GET /health`, `GET /status`
+- Optional launch of your scanning software.
+- Optional export-command hook, if your scanner has a CLI.
+- Automatic watch/copy of completed `.las`, `.laz`, or `.e57` files from the
+  export folder to a Jetson-accessible scan folder.
+- Wi-Fi-friendly LAS/LAZ reduction before transfer, so full raw scans stay on
+  the console.
+
+## Install on the Windows tablet or laptop
+
+1. Install Python 3.12 for Windows and enable `Add python.exe to PATH`.
+2. Copy this repository, or at least `tools\robot_console`, onto the machine.
+3. Double-click:
+
+```text
+tools\robot_console\Install Windows Dependencies.bat
+```
+
+Then launch the app with:
+
+```text
+tools\robot_console\Launch Robot Console.bat
+```
+
+Or manually:
+
+```powershell
+py tools\robot_console\console_app.py
+```
+
+Settings that matter:
+
+- `Jetson host/IP`, `Jetson SSH user`, `Jetson workspace`. The SSH user must
+  match `whoami` on the Jetson, and the key must belong to the **Windows
+  account that launches this app** — see `docs/INSTALL.md` step 6.
+- `Windows IP for Jetson`: the address the Jetson uses to reach this app.
+- `Scanner software EXE` (optional): launched when a scan is requested.
+- `Optional export command`: blank unless your scanner has an automation CLI.
+- `Folder the scanner software exports into`.
+- `Reduced scan folder`: where the app writes Jetson-sized LAS/LAZ copies.
+- `Jetson max points`: point cap for a transferred scan. `500000` on Wi-Fi.
+- `Jetson scan folder`: usually a share such as `\\JETSON\scans`.
+
+Press `Start Mission`. The app runs:
+
+```text
+cd ~/ros2_ws
+colcon build --symlink-install --packages-select defect_detection
+OPERATOR_CONSOLE_BRIDGE=true OPERATOR_CONSOLE_URL=http://CONSOLE_IP:8765 \
+  ./scripts/run_field.sh mission
+```
+
+`Stop Mission` stops ROS on the Jetson. Nothing is copied back: scans stay on
+the scanner and this console, and mission artifacts stay on the Jetson.
+
+## The scan phase is operator-paced
+
+When the robot reaches a chosen vantage it parks in SCAN and waits. The Jetson
+requests a scan and the app shows it, but the robot does **not** move on until
+you press `Next scan location` (the mission tab or the browser dashboard). Take
+the scan in your own software, then press it to release the robot.
+
+A new export appearing in the watched folder is logged but, by default, does
+not release the robot on its own — tick `Release robot automatically when a new
+export appears` in Settings for hands-off behaviour.
+
+## Starting the Jetson without this app
+
+```bash
+ros2 launch defect_detection defect_detection.launch.xml \
+  operator_console_bridge:=true \
+  operator_console_url:=http://CONSOLE_IP:8765
+```
+
+## Renamed from `trimble_perspective_bridge`
+
+The old names still work:
+
+| Old | New |
+|---|---|
+| `tools/trimble_perspective_bridge/windows_app.py` | `tools/robot_console/console_app.py` |
+| `~/.trimble_perspective_bridge.json` | `~/.robot_console.json` (old file is read once and migrated) |
+| `perspective_exe` setting | `scanner_exe` |
+| `TRIMBLE_WINDOWS_BRIDGE` | `OPERATOR_CONSOLE_BRIDGE` |
+| `TRIMBLE_WINDOWS_URL` | `OPERATOR_CONSOLE_URL` |
+| `TRIMBLE_REFERENCE_SCAN_ON_START` | `OPERATOR_CONSOLE_REFERENCE_SCAN_ON_START` |
+| `TRIMBLE_SCAN_TIMEOUT_SEC` | `OPERATOR_CONSOLE_SCAN_TIMEOUT_SEC` |
+| ROS node `trimble_windows_bridge` | `operator_console_bridge` |
+
+`run_field.sh` accepts the old environment names and prints a notice telling
+you to rename them. The ROS node name is a clean break — rebuild the workspace.

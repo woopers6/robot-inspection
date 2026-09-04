@@ -58,17 +58,20 @@ else
   fail 'no Spot credentials: set SPOT_USERNAME/SPOT_PASSWORD or SPOT_PAYLOAD_GUID/SECRET'
 fi
 
-if [[ "${TRIMBLE_WINDOWS_BRIDGE:-false}" == "true" ]]; then
-  url="${TRIMBLE_WINDOWS_URL:-}"
-  if [[ -z "${url}" ]]; then
-    fail 'TRIMBLE_WINDOWS_BRIDGE is on but TRIMBLE_WINDOWS_URL is not set'
+# The old TRIMBLE_* names still work; run_field.sh maps them before this
+# runs, but preflight is also run directly, so accept both here.
+console_bridge="${OPERATOR_CONSOLE_BRIDGE:-${TRIMBLE_WINDOWS_BRIDGE:-false}}"
+console_url="${OPERATOR_CONSOLE_URL:-${TRIMBLE_WINDOWS_URL:-}}"
+if [[ "${console_bridge}" == "true" ]]; then
+  if [[ -z "${console_url}" ]]; then
+    fail 'OPERATOR_CONSOLE_BRIDGE is on but OPERATOR_CONSOLE_URL is not set'
   elif command -v curl >/dev/null 2>&1 \
-      && curl -fsS --max-time 3 "${url}/status" >/dev/null 2>&1; then
-    printf 'OK:   Trimble Windows console answered at %s\n' "${url}"
+      && curl -fsS --max-time 3 "${console_url}/status" >/dev/null 2>&1; then
+    printf 'OK:   robot console answered at %s\n' "${console_url}"
   else
-    printf 'WARN: no answer from the Trimble console at %s\n' "${url}"
-    printf '      (start the bridge app on the laptop; the robot still maps\n'
-    printf '       and walks without it, it just cannot trigger a scan)\n'
+    printf 'WARN: no answer from the robot console at %s\n' "${console_url}"
+    printf '      (start the console app on the laptop; the robot still maps\n'
+    printf '       and walks without it, it just cannot request a scan)\n'
   fi
 fi
 

@@ -3,7 +3,7 @@
   Fused localization only: Spot's vision-frame pose plus the navX IMU,
   blended by a robot_localization EKF into one vision -> body transform.
 
-  Brings up just the localization nodes (no map, planner, or Trimble)
+  Brings up just the localization nodes (no map, planner, or console)
   so the fused estimate and the TF tree can be verified before wiring it
   into a full mission. Once it checks out, enable it in the mission with
   FUSED_LOCALIZATION=true in config/field.env.

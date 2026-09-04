@@ -17,11 +17,33 @@ import webbrowser
 SCAN_SUFFIXES = {'.las', '.laz', '.e57'}
 
 
+LEGACY_CONFIG_NAME = '.trimble_perspective_bridge.json'
+
+# The console used to be named for one scanner vendor, and so did its
+# settings file and two of its keys. Operators should not have to retype
+# a working configuration because the name changed.
+LEGACY_KEYS = {
+    'perspective_exe': 'scanner_exe',
+}
+
+
+def migrate_config(data):
+    """Carry values over from the names this app used to use."""
+    for old_key, new_key in LEGACY_KEYS.items():
+        if old_key in data and not data.get(new_key):
+            data[new_key] = data.pop(old_key)
+        data.pop(old_key, None)
+    return data
+
+
 def load_json(path, defaults):
     if not path.is_file():
-        return defaults.copy()
+        legacy = path.parent / LEGACY_CONFIG_NAME
+        if not legacy.is_file():
+            return defaults.copy()
+        path = legacy
     with path.open('r', encoding='utf-8') as stream:
-        data = json.load(stream)
+        data = migrate_config(json.load(stream))
     config = defaults.copy()
     config.update(data)
     return config
@@ -224,7 +246,7 @@ def dashboard_html():
       <div class="mark">TxDOT<br>INSP</div>
       <div>
         <h1>Inspection Console</h1>
-        <div class="subtitle">Spot autonomy, Trimble X7 scanning, AI defect markers, and Nav2 reinspection</div>
+        <div class="subtitle">Start and watch the robot. Hand off a scan when it asks for one.</div>
       </div>
     </div>
   </header>
@@ -384,7 +406,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
 
-class TrimblePerspectiveBridgeApp:
+class RobotConsoleApp:
 
     DEFAULTS = {
         'listen_host': '0.0.0.0',
@@ -402,16 +424,16 @@ class TrimblePerspectiveBridgeApp:
         'ssh_force_tty': False,
         'remote_start_command': '',
         'remote_stop_command': '',
-        'perspective_exe': '',
+        'scanner_exe': '',
         'export_command': '',
-        'export_dir': str(Path.home() / 'Documents' / 'TrimbleExports'),
+        'export_dir': str(Path.home() / 'Documents' / 'ScannerExports'),
         'reduced_scan_dir': str(
-            Path.home() / 'Documents' / 'TrimbleJetsonScans'
+            Path.home() / 'Documents' / 'JetsonScans'
         ),
         'jetson_max_points': 500000,
-        'jetson_scan_dir': r'\\JETSON\trimble_scans',
+        'jetson_scan_dir': r'\\JETSON\scans',
         'stable_age_sec': 5.0,
-        # Scans stay on the Trimble during the mission; nothing is sent to
+        # Scans stay on the scanner during the mission; nothing is sent to
         # the Jetson, because no scan feeds localization or planning any
         # more. Turn these on only for offline debugging of the old path.
         'auto_transfer': False,
@@ -419,7 +441,7 @@ class TrimblePerspectiveBridgeApp:
         'auto_scan_on_waypoint': True,
         # The robot parks in SCAN at each vantage and is released to the next
         # scan location only when the operator presses "Next scan location".
-        # When this is off (default), a new Perspective export no longer
+        # When this is off (default), a new scan export no longer
         # releases the robot on its own; the folder is still watched for the
         # log and optional transfer. Turn it on to restore the old behaviour
         # where a finished export advances the robot automatically.
@@ -440,7 +462,7 @@ class TrimblePerspectiveBridgeApp:
         self.last_scan_request = None
         # The robot stands still until it hears a scan finished, so this
         # counter is what releases it. It advances when a new export shows
-        # up in Perspective's folder, or when the operator says so.
+        # up in the export folder, or when the operator says so.
         self.scans_completed = 0
         self.scan_state = 'idle'
         self.uploaded_e57 = None
@@ -461,7 +483,7 @@ class TrimblePerspectiveBridgeApp:
         self.status_var = tk.StringVar(value='State: Starting')
         self.detail_var = tk.StringVar(value='Initializing Windows bridge...')
         self.jetson_status_var = tk.StringVar(value='Waiting')
-        self.trimble_status_var = tk.StringVar(value='Waiting')
+        self.scanner_status_var = tk.StringVar(value='Waiting')
         self.upload_status_var = tk.StringVar(value='Waiting')
         self.logo_image = None
         self.logo_label = None
@@ -522,7 +544,7 @@ class TrimblePerspectiveBridgeApp:
         ).pack(anchor='w')
         ttk.Label(
             title_block,
-            text='Spot autonomy, Trimble X7 scan coordination, AI markers, and Nav2 reinspection',
+            text='Start and watch the robot. Hand off a scan when it asks for one.',
             style='HeaderSub.TLabel',
         ).pack(anchor='w', pady=(4, 0))
 
@@ -553,7 +575,7 @@ class TrimblePerspectiveBridgeApp:
         cards = ttk.Frame(mission_tab)
         cards.pack(fill='x', pady=(0, 14))
         self.add_status_card(cards, 'Jetson / ROS2', self.jetson_status_var, 0)
-        self.add_status_card(cards, 'Trimble X7', self.trimble_status_var, 1)
+        self.add_status_card(cards, 'Scanner', self.scanner_status_var, 1)
         self.add_status_card(cards, 'Scan Upload', self.upload_status_var, 2)
 
         actions = ttk.Frame(mission_tab)
@@ -629,8 +651,8 @@ class TrimblePerspectiveBridgeApp:
         ).pack(side='right')
         ttk.Button(
             settings_top,
-            text='Launch Perspective',
-            command=self.launch_perspective,
+            text='Launch Scanner Software',
+            command=self.launch_scanner_software,
             style='Tool.TButton',
         ).pack(side='right', padx=(0, 8))
 
@@ -684,7 +706,8 @@ class TrimblePerspectiveBridgeApp:
             'Remote stop command',
             width=80,
         )
-        self.add_path_entry(form, 'perspective_exe', 'Perspective EXE', file=True)
+        self.add_path_entry(form, 'scanner_exe',
+                            'Scanner software EXE (optional)', file=True)
         self.add_path_entry(form, 'logo_path', 'Agency/logo image', file=True)
         self.add_entry(
             form,
@@ -692,7 +715,8 @@ class TrimblePerspectiveBridgeApp:
             'Optional export command',
             width=80,
         )
-        self.add_path_entry(form, 'export_dir', 'Perspective export folder')
+        self.add_path_entry(form, 'export_dir',
+                            'Folder the scanner software exports into')
         self.add_path_entry(form, 'reduced_scan_dir', 'Reduced scan folder')
         self.add_entry(form, 'jetson_max_points', 'Jetson max points')
         self.add_path_entry(form, 'jetson_scan_dir', 'Jetson scan folder')
@@ -820,7 +844,7 @@ class TrimblePerspectiveBridgeApp:
             webbrowser.open(f'http://127.0.0.1:{port}/')
 
     def watch_exports(self):
-        """Watch Perspective's folder and log when a scan export appears.
+        """Watch the export folder and log when a scan file appears.
 
         By default this no longer releases the robot: the robot parks in
         SCAN and is advanced to the next station only when the operator
@@ -919,7 +943,7 @@ class TrimblePerspectiveBridgeApp:
         self.scan_state = 'scanning'
         self.last_scan_request = payload
         reason = payload.get('reason') or payload.get('scan_type') or 'scan requested'
-        self.trimble_status_var.set('Scan requested')
+        self.scanner_status_var.set('Scan requested')
         self.set_state('Scanning', reason)
         self.log(f'Scan requested: {reason}')
         self.request_scan()
@@ -932,7 +956,7 @@ class TrimblePerspectiveBridgeApp:
         self.scan_state = 'idle'
         self.pending_scan = False
         reason = payload.get('reason', 'scan finished')
-        self.trimble_status_var.set(f'{self.scans_completed} scan(s) complete')
+        self.scanner_status_var.set(f'{self.scans_completed} scan(s) complete')
         self.set_state('Scan Complete', reason)
         self.log(f'Scan complete ({self.scans_completed}): {reason}')
 
@@ -945,12 +969,12 @@ class TrimblePerspectiveBridgeApp:
         self.handle_scan_request({'scan_type': 'manual', 'reason': 'button'})
 
     def request_scan(self):
-        self.launch_perspective()
+        self.launch_scanner_software()
         command = self.config.get('export_command', '').strip()
         if not command:
             self.log(
                 'No export command configured. Start/export the scan in '
-                'Trimble Perspective; this app will transfer the completed file.'
+                'your scanner software; this app will transfer the file it exports.'
             )
             return
 
@@ -1074,9 +1098,9 @@ class TrimblePerspectiveBridgeApp:
             'set +u; source /opt/ros/jazzy/setup.bash; set -u; '
             'stdbuf -oL -eL colcon build --symlink-install '
             '--packages-select defect_detection && '
-            f'TRIMBLE_WINDOWS_BRIDGE=true '
-            f'TRIMBLE_WINDOWS_URL={values["windows_url"]} '
-            f'TRIMBLE_REFERENCE_SCAN_ON_START=true '
+            f'OPERATOR_CONSOLE_BRIDGE=true '
+            f'OPERATOR_CONSOLE_URL={values["windows_url"]} '
+            f'OPERATOR_CONSOLE_REFERENCE_SCAN_ON_START=true '
             f'stdbuf -oL -eL ./scripts/run_field.sh {values["jetson_mode"]}'
         )
         return self.ssh_command(
@@ -1090,6 +1114,8 @@ class TrimblePerspectiveBridgeApp:
         remote = (
             "pkill -f 'ros2 launch defect_detection defect_detection.launch.xml' "
             "|| true; "
+            "pkill -f 'operator_console_bridge' || true; "
+            # A Jetson started before the rename still runs the old node.
             "pkill -f 'trimble_windows_bridge' || true"
         )
         return self.ssh_command(remote)
@@ -1148,19 +1174,19 @@ class TrimblePerspectiveBridgeApp:
             self.events.put(('log', f'Command failed: {error}'))
             return 1
 
-    def launch_perspective(self):
-        exe = self.config.get('perspective_exe', '').strip()
+    def launch_scanner_software(self):
+        exe = self.config.get('scanner_exe', '').strip()
         if not exe:
-            self.trimble_status_var.set('Perspective path not set')
-            self.log('Perspective EXE is not configured')
+            self.scanner_status_var.set('Scanner software path not set')
+            self.log('Scanner software EXE is not configured')
             return
         try:
             subprocess.Popen([exe], shell=False)
-            self.trimble_status_var.set('Perspective launched')
-            self.log(f'Launched Perspective: {exe}')
+            self.scanner_status_var.set('Scanner software launched')
+            self.log(f'Launched scanner software: {exe}')
         except Exception as error:
-            self.trimble_status_var.set('Launch failed')
-            self.log(f'Could not launch Perspective: {error}')
+            self.scanner_status_var.set('Launch failed')
+            self.log(f'Could not launch scanner software: {error}')
 
     def open_dashboard(self):
         port = int(self.config.get('listen_port', 8765))
@@ -1174,7 +1200,7 @@ class TrimblePerspectiveBridgeApp:
         self.transfer_scan(scan)
 
     def transfer_scan(self, scan):
-        self.trimble_status_var.set('Scan file found')
+        self.scanner_status_var.set('Scan file found')
         self.set_state('Preparing Upload', f'Preparing {scan.name} for Jetson')
         transfer_source = scan
         if self.config.get('transfer_reduced_scan', True):
@@ -1191,7 +1217,7 @@ class TrimblePerspectiveBridgeApp:
         self.last_transferred = scan
         self.pending_scan = False
         self.set_state('Scan Uploaded', f'{transfer_source.name} is ready on Jetson')
-        self.trimble_status_var.set('Scan exported')
+        self.scanner_status_var.set('Scan exported')
         self.upload_status_var.set('Uploaded to Jetson')
         self.log(f'Transferred {transfer_source.name} -> {destination}')
 
@@ -1248,13 +1274,13 @@ class TrimblePerspectiveBridgeApp:
     def upload_e57(self):
         """File the operator's end-of-mission E57 and close the mission.
 
-        The E57 lives on the Trimble's SD card for the whole run. This is
+        The E57 lives on the scanner's own storage for the whole run. This is
         purely a hand-off: the file is copied next to the mission outputs
         and the Jetson is told the mission can close. No analysis happens
         here.
         """
         path = filedialog.askopenfilename(
-            title='Select the mission E57 exported from the Trimble',
+            title='Select the mission E57 exported from the scanner',
             filetypes=[('E57 point cloud', '*.e57'), ('All files', '*.*')],
         )
         if not path:
@@ -1304,14 +1330,14 @@ class TrimblePerspectiveBridgeApp:
         state_lower = state.lower()
         if any(token in state_lower for token in ('starting', 'jetson', 'navigating', 'waypoint')):
             self.jetson_status_var.set(state)
-        if any(token in state_lower for token in ('scanning', 'trimble', 'perspective')):
-            self.trimble_status_var.set(state)
+        if 'scan' in state_lower:
+            self.scanner_status_var.set(state)
         if any(token in state_lower for token in ('upload', 'preparing')):
             self.upload_status_var.set(state)
 
         if state_lower == 'idle':
             self.jetson_status_var.set('Not started')
-            self.trimble_status_var.set('Not verified')
+            self.scanner_status_var.set('Not verified')
             self.upload_status_var.set('No active upload')
 
     def update_logo(self):
@@ -1367,10 +1393,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         '--config',
-        default=str(Path.home() / '.trimble_perspective_bridge.json'),
+        default=str(Path.home() / '.robot_console.json'),
     )
     args = parser.parse_args()
-    app = TrimblePerspectiveBridgeApp(args.config)
+    app = RobotConsoleApp(args.config)
     app.run()
 
 
