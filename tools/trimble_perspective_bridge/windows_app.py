@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import getpass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -1028,10 +1029,16 @@ class TrimblePerspectiveBridgeApp:
             code = self.jetson_process.wait()
             self.events.put(('log', f'Jetson start command exited: {code}'))
             if code == 255:
+                # Naming the Windows account matters more than it looks.
+                # An elevated prompt can be a different account with a
+                # different C:\Users profile, so a key that works when
+                # you test it by hand is simply absent here.
                 self.events.put((
                     'log',
-                    'Exit 255 is ssh itself failing, not the Jetson: check '
-                    'the host/user, that the key is in the Jetson\'s '
+                    'Exit 255 is ssh itself failing, not the Jetson. This '
+                    f'app is running as Windows user "{getpass.getuser()}" '
+                    f'and looks for a key in {Path.home() / ".ssh"}. Check '
+                    'the key is there, that it is in the Jetson\'s '
                     'authorized_keys, and that the host key is known '
                     '(ssh once from a normal terminal to accept it).',
                 ))

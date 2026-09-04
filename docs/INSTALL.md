@@ -778,12 +778,21 @@ step 7.
 a password prompt has nothing to type into — **Start Mission** would hang with
 no error. It needs a key.
 
-**On the robot console**, in PowerShell:
+**On the robot console**, in a **normal PowerShell — not "Run as
+administrator"**. Elevating can switch you to a different Windows account with
+a different `C:\Users\...` profile and therefore a different `.ssh` folder. A
+key made in the elevated prompt is invisible to the bridge app, which runs as
+the ordinary interactive user. Confirm which account you are before you start,
+and use that same one to launch the app:
 
 ```powershell
+whoami                                       # note this; the app must run as this account
 ssh-keygen -t ed25519 -C "robot-console"     # press Enter at every prompt
 type $env:USERPROFILE\.ssh\id_ed25519.pub    # copy this whole line
 ```
+
+Leave the passphrase empty. A passphrase is another prompt with no terminal to
+appear in, so it fails the same way a password does.
 
 **On the Jetson**, paste that line into its authorized keys:
 
@@ -793,9 +802,19 @@ nano ~/.ssh/authorized_keys      # paste the line, save with Ctrl+O, Ctrl+X
 chmod 600 ~/.ssh/authorized_keys
 ```
 
-**✅ Check — on the robot console. It must print `ok` with no password prompt:**
+**✅ Check — on the robot console, in that same normal PowerShell. It must
+print `ok` with no password prompt:**
 ```powershell
 ssh <jetson-user>@192.168.50.5 "echo ok"
+```
+
+If it still asks for a password, the two usual causes are the account mismatch
+above, and permissions on the Jetson — `sshd` ignores `authorized_keys` when
+the home directory, `.ssh`, or the file itself is writable by anyone else:
+
+```bash
+chmod 755 ~ && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys
+sudo tail -30 /var/log/auth.log     # prints the exact reason a key was refused
 ```
 
 If it asks for a password, the key is not in place — check the file has exactly
