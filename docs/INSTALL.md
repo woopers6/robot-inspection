@@ -980,8 +980,11 @@ Three things to know:
    ```
    **Keep the tablet E‑Stop in your hand.**
 6. **End of mission:** robot returns to its start → state shows
-   `AWAITING_UPLOAD` → copy the E57 file off the X7's SD card → press
-   **"Upload E57 + Finish"** in the app.
+   `AWAITING_UPLOAD` → press **"Finish Mission"** in the console. The
+   mission manager waits in that state until you do, so the run does not
+   end on its own. The E57 stays on the scanner; tick `Ask for a scan file
+   when Finish Mission is pressed` in Settings if you want the console to
+   file a copy alongside the mission output.
 
 ---
 

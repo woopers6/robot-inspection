@@ -394,7 +394,7 @@ class MissionManager(Node):
             'upload before closing the mission.'
         )
 
-    # ---- helpers haha 67 hh ------------------------------------------------------
+    # ---- helpers ---------------------------------------------------------
 
     def robot_pose(self):
         try:

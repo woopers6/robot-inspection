@@ -76,6 +76,26 @@ OPERATOR_CONSOLE_BRIDGE=true OPERATOR_CONSOLE_URL=http://CONSOLE_IP:8765 \
 `Stop Mission` stops ROS on the Jetson. Nothing is copied back: scans stay on
 the scanner and this console, and mission artifacts stay on the Jetson.
 
+## The buttons
+
+| Button | What it does |
+|---|---|
+| `Start Mission` | SSH to the Jetson, build, launch ROS |
+| `Stop Mission` | Stop ROS on the Jetson |
+| `Next Scan Location` | Release the robot from SCAN to the next vantage |
+| `Finish Mission` | Close the run. **Required** — see below |
+| `Open Browser Dashboard` | The same controls in a browser |
+
+`Finish Mission` is not cosmetic. When the robot gets back to its start pose
+the mission manager enters `AWAITING_UPLOAD` and stays there: the run ends when
+the operator says it ends, not on a timer. Pressing it writes the mission
+summary and stands the pipeline down.
+
+It does not upload anything. If you do want the console to file a scan file
+next to the mission output, tick `Ask for a scan file when Finish Mission is
+pressed` in Settings — off by default, because most runs leave the E57 on the
+scanner.
+
 ## The scan phase is operator-paced
 
 When the robot reaches a chosen vantage it parks in SCAN and waits. The Jetson

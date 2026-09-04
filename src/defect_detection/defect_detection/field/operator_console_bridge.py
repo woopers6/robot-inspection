@@ -268,13 +268,21 @@ class OperatorConsoleBridge(Node):
             status = None
 
         if status is not None:
-            if not self.upload_reported and status.get('uploaded_e57'):
+            # The mission manager parks at the start pose and waits here.
+            # Closing it is the operator saying the run is over; filing a
+            # scan file through the console is optional and most runs skip
+            # it, so either signal ends the mission.
+            filed = status.get('uploaded_e57')
+            finished = status.get('mission_finished')
+            if not self.upload_reported and (filed or finished):
                 self.upload_reported = True
                 self.upload_complete_publisher.publish(Bool(data=True))
-                self.get_logger().info(
-                    f'Operator uploaded the mission E57: '
-                    f'{status["uploaded_e57"]}'
-                )
+                if filed:
+                    self.get_logger().info(
+                        f'Operator closed the mission and filed a scan: {filed}'
+                    )
+                else:
+                    self.get_logger().info('Operator closed the mission')
 
             completed = status.get('scans_completed')
             if self.scans_completed is None:

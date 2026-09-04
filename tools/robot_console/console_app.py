@@ -264,8 +264,8 @@ def dashboard_html():
         <div class="actions">
           <button class="primary" onclick="post('/ui/start')">Start Mission</button>
           <button class="danger" onclick="post('/ui/stop')">Stop Mission</button>
-          <button class="secondary" onclick="post('/scan_request', {scan_type:'manual', reason:'dashboard manual scan'})">Request Scan</button>
           <button class="secondary" onclick="post('/scan_finished', {reason:'dashboard released the robot to the next scan location'})">Next Scan Location</button>
+          <button class="secondary" onclick="post('/ui/finish')">Finish Mission</button>
         </div>
       </section>
       <section class="card">
@@ -380,6 +380,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.server.app.enqueue_ui_stop()
             self.send_json(202, {'accepted': True})
             return
+        if self.path == '/ui/finish':
+            self.server.app.events.put(('ui_finish', {}))
+            self.send_json(202, {'accepted': True})
+            return
         self.send_json(404, {'error': 'not found'})
 
     def read_json(self):
@@ -446,6 +450,9 @@ class RobotConsoleApp:
         # log and optional transfer. Turn it on to restore the old behaviour
         # where a finished export advances the robot automatically.
         'advance_on_file_export': False,
+        # Off by default: most runs never file an E57 through this app,
+        # and a file dialog on every Finish Mission is pure friction.
+        'file_scan_on_finish': False,
         # Where the operator's end-of-mission E57 export is filed.
         'mission_output_dir': str(Path.home() / 'Documents' / 'MissionOutput'),
         'logo_path': '',
@@ -466,6 +473,7 @@ class RobotConsoleApp:
         self.scans_completed = 0
         self.scan_state = 'idle'
         self.uploaded_e57 = None
+        self.mission_finished = False
         self.last_seen_scan = None
         self.jetson_process = None
         self.jetson_ready = False
@@ -594,20 +602,14 @@ class RobotConsoleApp:
         ).pack(side='left', padx=8)
         ttk.Button(
             actions,
-            text='Request Scan',
-            command=self.request_scan_button,
-            style='Tool.TButton',
-        ).pack(side='left', padx=8)
-        ttk.Button(
-            actions,
             text='Next Scan Location',
             command=self.scan_finished_button,
             style='Tool.TButton',
         ).pack(side='left', padx=8)
         ttk.Button(
             actions,
-            text='Upload E57 + Finish',
-            command=self.upload_e57,
+            text='Finish Mission',
+            command=self.finish_mission,
             style='Tool.TButton',
         ).pack(side='left', padx=8)
         ttk.Button(
@@ -737,6 +739,12 @@ class RobotConsoleApp:
             'advance_on_file_export',
             'Release robot automatically when a new export appears '
             '(off = wait for "Next scan location")',
+        )
+        self.add_check(
+            form,
+            'file_scan_on_finish',
+            'Ask for a scan file when Finish Mission is pressed '
+            '(off = just close the mission)',
         )
         self.add_check(
             form,
@@ -916,6 +924,8 @@ class RobotConsoleApp:
                 self.start_system()
             elif event == 'ui_stop':
                 self.stop_system()
+            elif event == 'ui_finish':
+                self.finish_mission()
         self.root.after(250, self.process_events)
 
     def handle_jetson_ready(self, payload):
@@ -964,9 +974,6 @@ class RobotConsoleApp:
         self.handle_scan_finished(
             {'reason': 'operator released the robot to the next scan location'}
         )
-
-    def request_scan_button(self):
-        self.handle_scan_request({'scan_type': 'manual', 'reason': 'button'})
 
     def request_scan(self):
         self.launch_scanner_software()
@@ -1033,6 +1040,10 @@ class RobotConsoleApp:
         return False
 
     def run_jetson_start(self):
+        # A second mission in the same session would otherwise start already
+        # flagged as finished, and the Jetson would close it immediately.
+        self.mission_finished = False
+        self.uploaded_e57 = None
         command = self.remote_start_command()
         self.events.put(('log', f'Starting Jetson with: {command}'))
         try:
@@ -1271,16 +1282,30 @@ class RobotConsoleApp:
             self.log(f'Could not reduce {scan.name}: {error}')
             return None
 
-    def upload_e57(self):
-        """File the operator's end-of-mission E57 and close the mission.
+    def finish_mission(self):
+        """Close the mission.
 
-        The E57 lives on the scanner's own storage for the whole run. This is
-        purely a hand-off: the file is copied next to the mission outputs
-        and the Jetson is told the mission can close. No analysis happens
-        here.
+        The robot walks back to its start pose and then waits: the mission
+        manager sits in AWAITING_UPLOAD until this says the operator is
+        done. Nothing here analyses or uploads anything - it is the operator
+        saying "that\'s the run", and the Jetson writing its summary and
+        standing down.
+
+        Filing a scan file alongside the mission output is optional and off
+        by default, because most runs leave the E57 on the scanner and never
+        pass it through this app at all.
         """
+        if self.config.get('file_scan_on_finish', False):
+            self.file_mission_scan()
+
+        self.mission_finished = True
+        self.set_state('Mission Complete', 'Operator closed the mission')
+        self.log('Mission closed by the operator')
+
+    def file_mission_scan(self):
+        """Optionally copy a scan file next to the mission outputs."""
         path = filedialog.askopenfilename(
-            title='Select the mission E57 exported from the scanner',
+            title='Select the mission scan exported from the scanner',
             filetypes=[('E57 point cloud', '*.e57'), ('All files', '*.*')],
         )
         if not path:
@@ -1295,14 +1320,13 @@ class RobotConsoleApp:
             )
             shutil.copy2(source, target)
         except OSError as error:
-            messagebox.showerror('Upload Error', str(error))
-            self.log(f'E57 upload failed: {error}')
+            messagebox.showerror('Filing Error', str(error))
+            self.log(f'Could not file {source.name}: {error}')
             return
 
         self.uploaded_e57 = str(target)
-        self.upload_status_var.set(f'Uploaded {target.name}')
-        self.set_state('Mission Complete', f'E57 filed at {target}')
-        self.log(f'E57 uploaded to {target}')
+        self.upload_status_var.set(f'Filed {target.name}')
+        self.log(f'Scan filed at {target}')
 
     def status_payload(self):
         return {
@@ -1311,6 +1335,7 @@ class RobotConsoleApp:
             'scan_state': self.scan_state,
             'scans_completed': self.scans_completed,
             'uploaded_e57': self.uploaded_e57,
+            'mission_finished': self.mission_finished,
             'last_transferred': (
                 str(self.last_transferred) if self.last_transferred else None
             ),

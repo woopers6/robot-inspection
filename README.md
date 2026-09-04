@@ -264,8 +264,9 @@ py tools\robot_console\console_app.py
 ```
 
 `Start Mission` SSHes into the Jetson and launches the stack. `Next scan
-location` releases the robot from SCAN. `Upload E57 + Finish` files the
-scanner's export and closes the mission.
+location` releases the robot from SCAN. `Finish Mission` closes the run once
+the robot is home — the mission manager waits for it, and nothing ends
+without it.
 
 ## Build and test
 
