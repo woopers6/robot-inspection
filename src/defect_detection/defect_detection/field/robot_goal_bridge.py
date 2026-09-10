@@ -209,6 +209,11 @@ class RobotGoalBridge(Node):
         self.record_timer = None
         self.record_seq = 0
         self.spot = None
+        # Set only once every client the backend needs actually exists.
+        # `self.spot` alone is not the test: it is assigned before the lease
+        # is taken, so a lease failure leaves a robot object with no command
+        # client behind it.
+        self.spot_ready = False
         self.spot_command_client = None
         self.spot_state_client = None
         self.spot_lease_keepalive = None
@@ -465,8 +470,40 @@ class RobotGoalBridge(Node):
         return command_id
 
     def ensure_spot_connected(self):
-        if self.spot is not None:
+        """Connect, and leave nothing half-built behind if it fails.
+
+        The lease is the step most likely to fail in the field - the tablet
+        holds it until the operator releases control - and it fails after
+        the robot object exists. Guarding on the robot object alone meant
+        the first goal reported the real lease error and every goal after
+        it reported `NoneType has no attribute robot_command`, because
+        setup was skipped and the command client was still None. Releasing
+        the tablet did not help: nothing ever retried.
+        """
+        if self.spot_ready:
             return
+        try:
+            self.connect_to_spot()
+        except Exception:
+            # Drop the partial connection so the next goal retries from
+            # scratch, and re-raise so the caller reports the real cause.
+            self.reset_spot_connection()
+            raise
+        self.spot_ready = True
+
+    def reset_spot_connection(self):
+        if self.spot_lease_keepalive is not None:
+            try:
+                self.spot_lease_keepalive.shutdown()
+            except Exception:
+                pass
+        self.spot_ready = False
+        self.spot = None
+        self.spot_command_client = None
+        self.spot_state_client = None
+        self.spot_lease_keepalive = None
+
+    def connect_to_spot(self):
         if not self.spot_ip:
             raise RuntimeError('spot_ip is not configured')
 
@@ -518,11 +555,28 @@ class RobotGoalBridge(Node):
             return
 
         lease_client = self.spot.ensure_client(LeaseClient.default_service_name)
-        self.spot_lease_keepalive = LeaseKeepAlive(
-            lease_client,
-            must_acquire=True,
-            return_at_exit=self.spot_auto_return_lease,
-        )
+        try:
+            self.spot_lease_keepalive = LeaseKeepAlive(
+                lease_client,
+                must_acquire=True,
+                return_at_exit=self.spot_auto_return_lease,
+            )
+        except Exception as error:
+            # The SDK's own message says to use TakeLease to "forcefully
+            # grab" it. We deliberately do not: yanking control away from
+            # whoever is holding the tablet is exactly the wrong thing to
+            # do next to a walking robot. Say what the operator should do
+            # instead, and keep the original text for the log.
+            if 'AlreadyClaimed' in type(error).__name__ or 'already claimed' in str(error):
+                raise RuntimeError(
+                    'Spot\'s lease is held by someone else - normally the '
+                    'tablet. Press "Release Control" on the tablet (keep it '
+                    'powered, connected and in your hand; it is still the '
+                    'e-stop), then the next goal will take the lease. This '
+                    'software will not force the lease away from a holder. '
+                    f'[{error}]'
+                ) from error
+            raise
         self.spot_command_client = self.spot.ensure_client(
             RobotCommandClient.default_service_name
         )

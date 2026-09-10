@@ -1427,13 +1427,34 @@ class RobotConsoleApp:
             self.scanner_status_var.set('Not verified')
             self.upload_status_var.set('No active upload')
 
+    LOGO_FORMATS = ('.png', '.gif', '.ppm', '.pgm')
+
+    def load_logo(self, logo_path):
+        """Read a logo, or say plainly why the file cannot be used.
+
+        Tk reads PNG/GIF/PPM/PGM and nothing else without Pillow, so a JPEG
+        fails with "couldn't recognize data in image file" - which reads
+        like a corrupt download rather than an unsupported format.
+        """
+        if logo_path.suffix.lower() not in self.LOGO_FORMATS:
+            try:
+                from PIL import Image, ImageTk
+            except ImportError:
+                raise ValueError(
+                    f'{logo_path.suffix or "that format"} is not supported. '
+                    'Save the logo as PNG, or install Pillow '
+                    '(py -m pip install pillow) to use JPEG.'
+                ) from None
+            return ImageTk.PhotoImage(Image.open(logo_path))
+        return tk.PhotoImage(file=str(logo_path))
+
     def update_logo(self):
         if self.logo_label is None:
             return
         logo_path = Path(str(self.variables.get('logo_path', tk.StringVar()).get()))
         if logo_path.is_file():
             try:
-                self.logo_image = tk.PhotoImage(file=str(logo_path))
+                self.logo_image = self.load_logo(logo_path)
                 max_width = 220
                 max_height = 88
                 x_subsample = max(1, int(self.logo_image.width() / max_width))
