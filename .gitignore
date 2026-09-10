@@ -11,9 +11,6 @@ __pycache__/
 .coverage
 htmlcov/
 
-# Field credentials
-/config/field.env
-
 # Editors and operating systems
 .idea/
 .vscode/
