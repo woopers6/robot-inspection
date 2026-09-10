@@ -209,6 +209,10 @@ class RobotGoalBridge(Node):
         self.record_timer = None
         self.record_seq = 0
         self.spot = None
+        self.blocking_stand = None
+        # Cleared whenever the robot may have sat down or lost power, so the
+        # next goal powers on and stands again rather than assuming.
+        self.spot_standing = False
         # Set only once every client the backend needs actually exists.
         # `self.spot` alone is not the test: it is assigned before the lease
         # is taken, so a lease failure leaves a robot object with no command
@@ -480,16 +484,37 @@ class RobotGoalBridge(Node):
         setup was skipped and the command client was still None. Releasing
         the tablet did not help: nothing ever retried.
         """
-        if self.spot_ready:
+        if not self.spot_ready:
+            try:
+                self.connect_to_spot()
+            except Exception:
+                # Nothing usable was built, so drop it all and let the next
+                # goal retry from scratch. Re-raise so the caller reports
+                # the real cause.
+                self.reset_spot_connection()
+                raise
+            self.spot_ready = True
+
+        # Powering on and standing are a separate, retryable step, and a
+        # failure here must NOT tear the connection down. Releasing control
+        # on the tablet also cuts motor power - the two are tied together on
+        # Spot - so the first goal after a handover routinely arrives at a
+        # powered-off robot. Dropping the lease at that point hands it
+        # straight back to the tablet, which reclaims it, and the run never
+        # escapes: lease error, power error, lease error. Keep the lease and
+        # try the motors again on the next goal instead.
+        self.ensure_spot_ready_to_move()
+
+    def ensure_spot_ready_to_move(self):
+        if self.spot_standing:
             return
-        try:
-            self.connect_to_spot()
-        except Exception:
-            # Drop the partial connection so the next goal retries from
-            # scratch, and re-raise so the caller reports the real cause.
-            self.reset_spot_connection()
-            raise
-        self.spot_ready = True
+        if self.spot_auto_power_on and not self.spot.is_powered_on():
+            self.publish_status('powering on Spot motors')
+            self.spot.power_on(timeout_sec=20)
+        if self.spot_stand_before_move:
+            self.publish_status('commanding Spot to stand')
+            self.blocking_stand(self.spot_command_client, timeout_sec=10)
+        self.spot_standing = True
 
     def reset_spot_connection(self):
         if self.spot_lease_keepalive is not None:
@@ -498,6 +523,7 @@ class RobotGoalBridge(Node):
             except Exception:
                 pass
         self.spot_ready = False
+        self.spot_standing = False
         self.spot = None
         self.spot_command_client = None
         self.spot_state_client = None
@@ -581,12 +607,9 @@ class RobotGoalBridge(Node):
             RobotCommandClient.default_service_name
         )
 
-        if self.spot_auto_power_on:
-            self.publish_status('powering on Spot motors')
-            self.spot.power_on(timeout_sec=20)
-        if self.spot_stand_before_move:
-            self.publish_status('commanding Spot to stand')
-            blocking_stand(self.spot_command_client, timeout_sec=10)
+        # Held for ensure_spot_ready_to_move, which runs per goal rather
+        # than once at connect time.
+        self.blocking_stand = blocking_stand
         self.publish_status(f'connected to Spot at {self.spot_ip}')
 
     def wait_for_spot_goal(self, command_id):
