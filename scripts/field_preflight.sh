@@ -85,6 +85,15 @@ if [[ "${MODE}" == "test" ]]; then
 elif [[ "${ROBOT_GOAL_BRIDGE:-false}" == "true" ]]; then
   printf 'WARN: motion is ENABLED (ROBOT_GOAL_BRIDGE=true). Keep the e-stop\n'
   printf '      in hand and a spotter on the robot.\n'
+else
+  # Say this out loud. Without it the only symptom is a robot that maps
+  # and plans perfectly and never takes a step, and the only evidence is
+  # a node quietly missing from the launch list.
+  printf 'NOTE: motion is DISABLED (ROBOT_GOAL_BRIDGE=%s). The robot will map\n' \
+    "${ROBOT_GOAL_BRIDGE:-false}"
+  printf '      and publish goals but never walk - no goal bridge is started.\n'
+  printf '      Set ROBOT_GOAL_BRIDGE=true in %s to drive.\n' \
+    "${FIELD_CONFIG:-config/field.env}"
 fi
 
 if ((failures > 0)); then
