@@ -228,6 +228,7 @@ FORWARD=(
   spot_ip spot_username spot_password
   spot_command_frame spot_goal_duration_sec spot_arrival_timeout_sec
   spot_auto_power_on spot_stand_before_move arrival_check_source
+  spot_force_take_lease
   arrival_base_frame arrival_position_tolerance_m arrival_yaw_tolerance_rad
   arrival_stable_sec robot_goal_journal_path record_walk_speed_mps
   record_turn_speed_radps record_output_root record_session_name

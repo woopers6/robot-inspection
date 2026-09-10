@@ -85,6 +85,13 @@ class RobotGoalBridge(Node):
         self.declare_parameter('spot_auto_power_on', False)
         self.declare_parameter('spot_stand_before_move', True)
         self.declare_parameter('spot_auto_return_lease', True)
+        # Take the lease even when another client already holds it. Ask
+        # politely first and only take it if that is refused, so this
+        # changes nothing when the lease is free. It exists because motor
+        # power is tied to lease ownership: the tablet cannot hand over a
+        # powered robot, and a lease stranded by a hard-killed process has
+        # no one to release it.
+        self.declare_parameter('spot_force_take_lease', False)
         self.declare_parameter('arrival_check_source', 'tf')
         self.declare_parameter('arrival_base_frame', 'body')
         self.declare_parameter('arrival_position_tolerance_m', 0.35)
@@ -141,6 +148,9 @@ class RobotGoalBridge(Node):
         ).get_parameter_value().bool_value
         self.spot_stand_before_move = self.get_parameter(
             'spot_stand_before_move'
+        ).get_parameter_value().bool_value
+        self.spot_force_take_lease = self.get_parameter(
+            'spot_force_take_lease'
         ).get_parameter_value().bool_value
         self.spot_auto_return_lease = self.get_parameter(
             'spot_auto_return_lease'
@@ -505,6 +515,60 @@ class RobotGoalBridge(Node):
         # try the motors again on the next goal instead.
         self.ensure_spot_ready_to_move()
 
+    def acquire_lease(self, lease_client, LeaseKeepAlive):
+        """Ask for the lease; take it only if asking was refused.
+
+        Acquire is always tried first, so nothing is taken from anyone when
+        the lease is simply free. When it is held, what happens next is the
+        operator's call:
+
+        - force_take off: report who has it and what to press. Refusing to
+          take control away from a person holding a tablet is the safe
+          default.
+        - force_take on: take it. Motor power is tied to lease ownership, so
+          the tablet cannot hand over a powered robot, and a lease stranded
+          by a hard-killed process has nobody left to release it. Both are
+          real situations where asking can never succeed.
+
+        Taking the lease does not take the e-stop. The tablet keeps that
+        regardless, and cutting it stops Spot whatever this code holds.
+        """
+        try:
+            self.spot_lease_keepalive = LeaseKeepAlive(
+                lease_client,
+                must_acquire=True,
+                return_at_exit=self.spot_auto_return_lease,
+            )
+            return
+        except Exception as error:
+            claimed = (
+                'AlreadyClaimed' in type(error).__name__
+                or 'already claimed' in str(error).lower()
+            )
+            if not claimed:
+                raise
+            if not self.spot_force_take_lease:
+                raise RuntimeError(
+                    'Spot\'s lease is held by someone else - normally the '
+                    'tablet. Press "Release Control" on the tablet (keep it '
+                    'powered, connected and in your hand; it is still the '
+                    'e-stop). To take the lease anyway, set '
+                    'SPOT_FORCE_TAKE_LEASE=true. '
+                    f'[{error}]'
+                ) from error
+
+        self.publish_status(
+            'lease is held by another client; TAKING it because '
+            'SPOT_FORCE_TAKE_LEASE=true. Whoever was driving no longer '
+            'has control - the e-stop is unaffected.'
+        )
+        lease_client.take()
+        self.spot_lease_keepalive = LeaseKeepAlive(
+            lease_client,
+            must_acquire=False,
+            return_at_exit=self.spot_auto_return_lease,
+        )
+
     def ensure_spot_ready_to_move(self):
         if self.spot_standing:
             return
@@ -581,28 +645,7 @@ class RobotGoalBridge(Node):
             return
 
         lease_client = self.spot.ensure_client(LeaseClient.default_service_name)
-        try:
-            self.spot_lease_keepalive = LeaseKeepAlive(
-                lease_client,
-                must_acquire=True,
-                return_at_exit=self.spot_auto_return_lease,
-            )
-        except Exception as error:
-            # The SDK's own message says to use TakeLease to "forcefully
-            # grab" it. We deliberately do not: yanking control away from
-            # whoever is holding the tablet is exactly the wrong thing to
-            # do next to a walking robot. Say what the operator should do
-            # instead, and keep the original text for the log.
-            if 'AlreadyClaimed' in type(error).__name__ or 'already claimed' in str(error):
-                raise RuntimeError(
-                    'Spot\'s lease is held by someone else - normally the '
-                    'tablet. Press "Release Control" on the tablet (keep it '
-                    'powered, connected and in your hand; it is still the '
-                    'e-stop), then the next goal will take the lease. This '
-                    'software will not force the lease away from a holder. '
-                    f'[{error}]'
-                ) from error
-            raise
+        self.acquire_lease(lease_client, LeaseKeepAlive)
         self.spot_command_client = self.spot.ensure_client(
             RobotCommandClient.default_service_name
         )
