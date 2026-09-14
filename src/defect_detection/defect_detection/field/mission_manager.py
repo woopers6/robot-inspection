@@ -63,6 +63,13 @@ class MissionManager(Node):
         )
         self.declare_parameter('state_topic', '/mission/state')
         self.declare_parameter('return_home_topic', '/mission/return_home')
+        # Return legs go out on their own topic, not the exploration goal
+        # topic. The goal bridge drops exploration goals while it is busy;
+        # a leg dropped that way was already off the queue, so the robot
+        # silently skipped it - and after the last one the mission declared
+        # itself home wherever the robot actually was. A separate topic lets
+        # the bridge treat these as preempting instead.
+        self.declare_parameter('return_goal_topic', '/mission/return_goal')
         self.declare_parameter('upload_complete_topic', '/mission/upload_complete')
         # Scan phase: when exploration ends, hand off to the scan planner
         # rather than walking straight home. Turn off to scan-less missions
@@ -89,6 +96,15 @@ class MissionManager(Node):
         # Return-leg behaviour.
         self.declare_parameter('breadcrumb_min_spacing_m', 2.0)
         self.declare_parameter('return_leg_timeout_sec', 90.0)
+        # A leg counts as stalled when the robot has neither moved nor
+        # turned for this long without reaching it - Spot's own trajectory
+        # stopped short, or the goal never landed. It is re-sent rather than
+        # waited out.
+        self.declare_parameter('return_stall_sec', 8.0)
+        # Tries per leg before moving on. The final leg is the start pose;
+        # running out of tries there ends the return and says how far away
+        # the robot stopped, instead of claiming it is home.
+        self.declare_parameter('return_leg_attempts', 3)
         self.declare_parameter('home_position_tolerance_m', 1.0)
         self.declare_parameter('tick_period_sec', 1.0)
 
@@ -113,6 +129,15 @@ class MissionManager(Node):
         state_topic = self.get_parameter(
             'state_topic'
         ).get_parameter_value().string_value
+        return_goal_topic = self.get_parameter(
+            'return_goal_topic'
+        ).get_parameter_value().string_value
+        self.return_stall_sec = self.get_parameter(
+            'return_stall_sec'
+        ).get_parameter_value().double_value
+        self.return_leg_attempts = max(1, self.get_parameter(
+            'return_leg_attempts'
+        ).get_parameter_value().integer_value)
         return_home_topic = self.get_parameter(
             'return_home_topic'
         ).get_parameter_value().string_value
@@ -162,6 +187,9 @@ class MissionManager(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.goal_publisher = self.create_publisher(PoseStamped, goal_topic, 10)
+        self.return_goal_publisher = self.create_publisher(
+            PoseStamped, return_goal_topic, 10
+        )
         self.state_publisher = self.create_publisher(String, state_topic, 10)
         self.allow_exploration_publisher = self.create_publisher(
             Bool,
@@ -211,7 +239,16 @@ class MissionManager(Node):
         self.stations = []
         self.return_queue = []
         self.return_goal_sent = 0.0
-        self.return_goal_pending = False
+        # The leg being walked right now, how many times it has been sent,
+        # and where the robot was when it last moved - the stall check.
+        self.return_target = None
+        self.return_attempts = 0
+        self.return_anchor = None
+        self.settle_anchor = None
+        # An operator who asks for home is ending the mission; nobody is
+        # going to upload anything afterwards, so arriving closes it.
+        self.close_when_home = False
+        self.home_distance = None
         self.no_frontier_since = None
         self.end_reason = None
         self.scanning_started = 0.0
@@ -231,8 +268,9 @@ class MissionManager(Node):
             return
         if self.state == EXPLORING:
             self.record_station(pose)
-        elif self.state == RETURNING:
-            self.return_goal_pending = False
+        # Return legs are judged by the robot's own pose in return_tick, not
+        # by this message: Spot routinely settles just outside the goal
+        # bridge's arrival tolerance and never sends one.
 
     def planner_status_callback(self, message):
         if self.state != EXPLORING:
@@ -246,8 +284,28 @@ class MissionManager(Node):
             self.no_frontier_since = None
 
     def return_home_callback(self, message):
-        if message.data and self.state == EXPLORING:
-            self.begin_return('operator requested return home')
+        """The operator pressed Finish Mission: walk home and end.
+
+        Accepted from any state before the robot is home. Exploring and
+        scanning both stop; a return already under way just becomes one
+        that closes the mission on arrival.
+        """
+        if not message.data:
+            return
+        if self.state in (EXPLORING, SCANNING):
+            self.begin_return('operator requested return home',
+                              close_when_home=True)
+        elif self.state == RETURNING:
+            if not self.close_when_home:
+                self.close_when_home = True
+                self.get_logger().info(
+                    'Operator requested return home; already returning, '
+                    'the mission will close on arrival'
+                )
+        elif self.state == AWAITING_UPLOAD:
+            self.state = COMPLETE
+            self.write_summary()
+            self.get_logger().info('Operator closed the mission at home')
 
     def scanning_complete_callback(self, message):
         if message.data and self.state == SCANNING:
@@ -343,17 +401,21 @@ class MissionManager(Node):
             )
             self.begin_return('scan phase timed out')
 
-    def begin_return(self, reason):
+    def begin_return(self, reason, close_when_home=False):
         # Preserve the reason exploration ended; the scan phase completing
         # is a transition, not the reason the mission wrapped up.
         if self.end_reason is None:
             self.end_reason = reason
         self.state = RETURNING
+        self.close_when_home = self.close_when_home or close_when_home
         # Retrace the stations in reverse, then finish at the start pose.
         self.return_queue = list(reversed(self.breadcrumbs))
         if self.start_pose is not None:
             self.return_queue.append(self.start_pose)
-        self.return_goal_pending = False
+        self.return_target = None
+        self.return_attempts = 0
+        self.return_anchor = None
+        self.settle_anchor = None
         self.get_logger().info(
             f'Returning home: {reason}; '
             f'{len(self.return_queue)} leg(s) to retrace'
@@ -361,37 +423,134 @@ class MissionManager(Node):
 
     def return_tick(self):
         now = time.monotonic()
-        if self.return_goal_pending:
-            if now - self.return_goal_sent < self.return_leg_timeout:
-                return
+        pose = self.robot_pose()
 
-            self.get_logger().warning(
-                'Return leg timed out; skipping to the next one'
-            )
-            self.return_goal_pending = False
+        if self.return_target is not None:
+            final = not self.return_queue
+            distance = self.distance_to(self.return_target, pose)
+            if distance is not None and distance <= self.home_position_tolerance:
+                # On the way home an intermediate leg hands straight over to
+                # the next one. The last leg is different: Spot is still
+                # walking the final metre, so wait for it to settle, and
+                # report where it actually stopped rather than where it was
+                # when it first came within tolerance.
+                if final and not self.return_settled(pose, now):
+                    return
+                self.get_logger().info(
+                    f'Return leg reached ({distance:.2f}m from target)'
+                )
+                self.return_target = None
+                if final:
+                    self.finish_return(pose)
+                    return
+            else:
+                stalled = self.return_stalled(pose, now)
+                timed_out = now - self.return_goal_sent >= self.return_leg_timeout
+                if not (stalled or timed_out):
+                    return
+                why = 'stopped short' if stalled else 'timed out'
+                away = '' if distance is None else f' {distance:.1f}m away'
+                if self.return_attempts < self.return_leg_attempts:
+                    self.get_logger().warning(
+                        f'Return leg {why}{away}; re-sending '
+                        f'(attempt {self.return_attempts + 1} of '
+                        f'{self.return_leg_attempts})'
+                    )
+                    self.send_return_leg(pose, now)
+                    return
+                if final:
+                    self.get_logger().error(
+                        f'Could not reach the start pose after '
+                        f'{self.return_leg_attempts} attempts; stopping{away}'
+                    )
+                    self.return_target = None
+                    self.finish_return(pose)
+                    return
+                self.get_logger().warning(
+                    f'Return leg {why}{away} after {self.return_leg_attempts} '
+                    'attempts; moving on to the next one'
+                )
+                self.return_target = None
 
         if not self.return_queue:
-            self.finish_return()
+            self.finish_return(pose)
             return
 
-        target = self.return_queue.pop(0)
-        pose = self.robot_pose()
-        if pose is not None and not self.return_queue:
-            distance = math.hypot(target[0] - pose[0], target[1] - pose[1])
-            if distance <= self.home_position_tolerance:
-                self.finish_return()
+        self.return_target = self.return_queue.pop(0)
+        self.return_attempts = 0
+        if not self.return_queue:
+            distance = self.distance_to(self.return_target, pose)
+            if distance is not None and distance <= self.home_position_tolerance:
+                self.return_target = None
+                self.finish_return(pose)
                 return
+        self.send_return_leg(pose, now)
 
-        self.publish_return_goal(target, pose)
+    def send_return_leg(self, pose, now):
+        self.publish_return_goal(self.return_target, pose)
         self.return_goal_sent = now
-        self.return_goal_pending = True
+        self.return_attempts += 1
+        self.return_anchor = None if pose is None else (pose, now)
+        self.settle_anchor = None
 
-    def finish_return(self):
+    def return_stalled(self, pose, now):
+        """True once the robot has sat still, short of the leg, for too long."""
+        if pose is None or self.return_stall_sec <= 0.0:
+            return False
+        if self.return_anchor is None:
+            self.return_anchor = (pose, now)
+            return False
+        anchor, since = self.return_anchor
+        moved = math.hypot(pose[0] - anchor[0], pose[1] - anchor[1])
+        turned = abs(math.atan2(
+            math.sin(pose[2] - anchor[2]), math.cos(pose[2] - anchor[2])
+        ))
+        if moved > 0.15 or turned > 0.2:
+            self.return_anchor = (pose, now)
+            return False
+        return now - since >= self.return_stall_sec
+
+    def return_settled(self, pose, now, settle_sec=2.0):
+        if pose is None:
+            return True
+        if self.settle_anchor is None:
+            self.settle_anchor = (pose, now)
+            return False
+        anchor, since = self.settle_anchor
+        moved = math.hypot(pose[0] - anchor[0], pose[1] - anchor[1])
+        turned = abs(math.atan2(
+            math.sin(pose[2] - anchor[2]), math.cos(pose[2] - anchor[2])
+        ))
+        if moved > 0.05 or turned > 0.05:
+            self.settle_anchor = (pose, now)
+            return False
+        return now - since >= settle_sec
+
+    def distance_to(self, target, pose):
+        if pose is None or target is None:
+            return None
+        return math.hypot(target[0] - pose[0], target[1] - pose[1])
+
+    def finish_return(self, pose=None):
+        self.home_distance = (
+            None if self.start_pose is None
+            else self.distance_to(self.start_pose, pose)
+        )
+        where = (
+            'at an unknown distance from the start pose'
+            if self.home_distance is None
+            else f'{self.home_distance:.2f}m from the start pose'
+        )
+        if self.close_when_home:
+            self.state = COMPLETE
+            self.write_summary()
+            self.get_logger().info(f'Mission complete: stopped {where}')
+            return
         self.state = AWAITING_UPLOAD
         self.write_summary()
         self.get_logger().info(
-            'Back at the mission start pose. Waiting for the scanner E57 '
-            'upload before closing the mission.'
+            f'Return finished, {where}. Waiting for the operator to close '
+            'the mission.'
         )
 
     # ---- helpers ---------------------------------------------------------
@@ -453,7 +612,7 @@ class MissionManager(Node):
             goal.pose.orientation.z,
             goal.pose.orientation.w,
         ) = quaternion_from_yaw(yaw)
-        self.goal_publisher.publish(goal)
+        self.return_goal_publisher.publish(goal)
         self.get_logger().info(
             f'Return goal: x={target[0]:.2f}, y={target[1]:.2f} '
             f'({len(self.return_queue)} leg(s) remaining)'
@@ -470,6 +629,10 @@ class MissionManager(Node):
             'end_reason': self.end_reason,
             'started_sec': time.time() - (time.monotonic() - self.mission_started),
             'duration_sec': time.monotonic() - self.mission_started,
+            'home_distance_m': (
+                None if self.home_distance is None
+                else float(self.home_distance)
+            ),
             'start_pose': None,
             'stations': self.stations,
             'breadcrumbs': [

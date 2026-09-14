@@ -71,6 +71,13 @@ class RobotGoalBridge(Node):
         super().__init__('infrastructure_robot_goal_bridge')
 
         self.declare_parameter('goal_topic', '/infrastructure/inspection_goal')
+        # Walking home is not negotiable the way exploring is. These goals
+        # replace whatever the robot is doing, and once the mission is
+        # returning, exploration and scan-station goals are ignored - the
+        # scan planner has no stop signal of its own and would otherwise
+        # send the robot back out between return legs.
+        self.declare_parameter('return_goal_topic', '/mission/return_goal')
+        self.declare_parameter('mission_state_topic', '/mission/state')
         self.declare_parameter('waypoint_arrived_topic', '/mission/waypoint_arrived')
         self.declare_parameter('status_topic', '/infrastructure/navigation_status')
         self.declare_parameter('backend', 'dry_run')
@@ -107,6 +114,12 @@ class RobotGoalBridge(Node):
         self.declare_parameter('record_walk_speed_mps', 0.5)
         self.declare_parameter('record_turn_speed_radps', 0.5)
 
+        return_goal_topic = self.get_parameter(
+            'return_goal_topic'
+        ).get_parameter_value().string_value
+        mission_state_topic = self.get_parameter(
+            'mission_state_topic'
+        ).get_parameter_value().string_value
         goal_topic = self.get_parameter(
             'goal_topic'
         ).get_parameter_value().string_value
@@ -208,6 +221,19 @@ class RobotGoalBridge(Node):
             self.goal_callback,
             10,
         )
+        self.mission_state = None
+        self.create_subscription(
+            PoseStamped,
+            return_goal_topic,
+            self.return_goal_callback,
+            10,
+        )
+        self.create_subscription(
+            String,
+            mission_state_topic,
+            self.mission_state_callback,
+            10,
+        )
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.navigation_client = ActionClient(self, NavigateToPose, navigate_action)
@@ -250,11 +276,39 @@ class RobotGoalBridge(Node):
                 'turn_speed_radps': self.record_turn_speed,
             })
 
+    HOMEWARD_STATES = ('RETURNING', 'AWAITING_UPLOAD', 'COMPLETE')
+
+    def mission_state_callback(self, message):
+        self.mission_state = message.data
+
     def goal_callback(self, goal):
+        if self.mission_state in self.HOMEWARD_STATES:
+            # Exploration and scan-station goals, arriving after the mission
+            # has turned for home. Walking to one would undo the return.
+            return
         if self.active_goal is not None:
             self.publish_status('busy; ignoring new inspection goal')
             return
+        self.start_goal(goal)
 
+    def return_goal_callback(self, goal):
+        if self.active_goal is not None:
+            # Spot takes the newest mobility command as the one to follow,
+            # so the new trajectory is what actually replaces the old walk;
+            # this just stops waiting on the old goal's arrival.
+            self.cancel_arrival_timer()
+            # The record and dry-run backends finish a goal on a timer. Left
+            # running, it would fire mid-way through the return leg and
+            # declare that leg arrived instead of the one it was set for.
+            for name in ('record_timer', 'dry_run_timer'):
+                timer = getattr(self, name)
+                if timer is not None:
+                    timer.cancel()
+                    setattr(self, name, None)
+            self.finish_goal('preempted by a return-home leg', arrived=False)
+        self.start_goal(goal)
+
+    def start_goal(self, goal):
         self.active_goal = goal
         self.active_goal_started_sec = time.monotonic()
         self.arrival_stable_since = None

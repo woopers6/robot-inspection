@@ -60,6 +60,10 @@ class OperatorConsoleBridge(Node):
         # Closes the mission once the operator has filed the E57 that the
         # scanner held on its own storage for the whole run.
         self.declare_parameter('upload_complete_topic', '/mission/upload_complete')
+        # Finish Mission means "walk home and stop", from whatever the robot
+        # is doing. Closing the mission alone only mattered once the robot
+        # was already home, so the button did nothing while exploring.
+        self.declare_parameter('return_home_topic', '/mission/return_home')
 
         self.windows_url = self.get_parameter(
             'windows_url'
@@ -97,6 +101,9 @@ class OperatorConsoleBridge(Node):
         self.scan_timeout = self.get_parameter(
             'scan_timeout_sec'
         ).get_parameter_value().double_value
+        return_home_topic = self.get_parameter(
+            'return_home_topic'
+        ).get_parameter_value().string_value
         upload_complete_topic = self.get_parameter(
             'upload_complete_topic'
         ).get_parameter_value().string_value
@@ -121,6 +128,9 @@ class OperatorConsoleBridge(Node):
             Bool,
             scan_complete_topic,
             10,
+        )
+        self.return_home_publisher = self.create_publisher(
+            Bool, return_home_topic, 10
         )
         self.upload_complete_publisher = self.create_publisher(
             Bool,
@@ -276,6 +286,7 @@ class OperatorConsoleBridge(Node):
             finished = status.get('mission_finished')
             if not self.upload_reported and (filed or finished):
                 self.upload_reported = True
+                self.return_home_publisher.publish(Bool(data=True))
                 self.upload_complete_publisher.publish(Bool(data=True))
                 if filed:
                     self.get_logger().info(

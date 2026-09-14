@@ -1345,24 +1345,44 @@ class RobotConsoleApp:
             return None
 
     def finish_mission(self):
-        """Close the mission.
+        """Send the robot home and end the mission.
 
-        The robot walks back to its start pose and then waits: the mission
-        manager sits in AWAITING_UPLOAD until this says the operator is
-        done. Nothing here analyses or uploads anything - it is the operator
-        saying "that\'s the run", and the Jetson writing its summary and
-        standing down.
-
-        Filing a scan file alongside the mission output is optional and off
-        by default, because most runs leave the E57 on the scanner and never
-        pass it through this app at all.
+        This goes to the Jetson over SSH - the same link Start and Stop use -
+        rather than waiting for the Jetson to poll this app over HTTP. That
+        poll depends on Windows Firewall and on the address DHCP handed out,
+        and when it silently failed the button did nothing at all while the
+        robot kept exploring. The HTTP flag is still set, so both paths ask
+        for the same thing and whichever arrives first wins.
         """
         if self.config.get('file_scan_on_finish', False):
             self.file_mission_scan()
 
         self.mission_finished = True
-        self.set_state('Mission Complete', 'Operator closed the mission')
-        self.log('Mission closed by the operator')
+        if not self.ssh_ready():
+            return
+        self.set_state('Returning Home', 'Asking the robot to walk back to its start pose')
+        self.log('Finish Mission: asking the robot to return home')
+        threading.Thread(target=self.run_return_home, daemon=True).start()
+
+    def run_return_home(self):
+        workspace = self.config.get('jetson_workspace', '~/ros2_ws')
+        command = self.ssh_command(
+            f'cd {workspace} && ./scripts/mission_command.sh return_home'
+        )
+        self.events.put(('log', f'Sending return home with: {command}'))
+        code = self.run_command(command)
+        if code == 0:
+            self.events.put((
+                'process_status',
+                {'state': 'Returning Home',
+                 'detail': 'Robot is walking back to its start pose'},
+            ))
+        else:
+            self.events.put((
+                'log',
+                f'Return home request failed (exit {code}). Stop Mission still '
+                'works if you need the robot to stop where it is.',
+            ))
 
     def file_mission_scan(self):
         """Optionally copy a scan file next to the mission outputs."""
