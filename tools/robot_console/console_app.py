@@ -453,6 +453,11 @@ class RobotConsoleApp:
         # Off by default: most runs never file an E57 through this app,
         # and a file dialog on every Finish Mission is pure friction.
         'file_scan_on_finish': False,
+        # Mission area, sent to the Jetson with every Start Mission so it can
+        # be changed from here instead of by editing field.env on the robot.
+        # Blank means "don't override": the Jetson's own field.env applies.
+        'exploration_radius_m': '',
+        'mission_max_excursion_m': '',
         # Where the operator's end-of-mission E57 export is filed.
         'mission_output_dir': str(Path.home() / 'Documents' / 'MissionOutput'),
         'logo_path': '',
@@ -705,6 +710,17 @@ class RobotConsoleApp:
                        'ipconfig -> the adapter on Spot\'s Wi-Fi')
         self.add_entry(robot, 'jetson_mode', 'Mode',
                        'mission = the robot walks. test = it records what it would do.')
+
+        area = self.add_section(
+            form, 'Mission area',
+            'Sent to the Jetson each time you press Start Mission. Blank uses '
+            'the Jetson\'s field.env.',
+        )
+        self.add_entry(area, 'exploration_radius_m', 'Exploration radius (m)',
+                       'How far from the start pose the robot explores.')
+        self.add_entry(area, 'mission_max_excursion_m', 'Max distance from start (m)',
+                       'The mission turns for home past this. Blank = radius + '
+                       f'{self.EXCURSION_MARGIN_M:g} m when a radius is set.')
 
         scan = self.add_section(
             form, 'Scan hand-off',
@@ -1061,6 +1077,13 @@ class RobotConsoleApp:
             self.save_config()
             if not self.ssh_ready():
                 return
+            try:
+                self.mission_area_env()
+            except ValueError as error:
+                self.set_state('Cannot Start', str(error))
+                self.log(f'Start aborted: {error}')
+                messagebox.showerror('Start Error', str(error))
+                return
             self.jetson_ready = False
             self.jetson_status_var.set('Starting over SSH')
             self.set_state('Starting Jetson', 'Building and launching ROS over SSH')
@@ -1155,6 +1178,46 @@ class RobotConsoleApp:
         ))
         self.events.put(('log', 'Stop complete'))
 
+    EXCURSION_MARGIN_M = 5.0
+
+    def mission_area_env(self):
+        """Mission-area overrides as `NAME=value ` pairs for the start command.
+
+        Keeps the two limits consistent. The excursion limit ends the mission
+        when the robot gets that far from the start, so if it were below the
+        exploration radius the mission would stop before ever reaching the
+        edge of the area it was told to cover.
+        """
+        def number(key, label):
+            raw = str(self.config.get(key, '')).strip()
+            if not raw:
+                return None
+            try:
+                value = float(raw)
+            except ValueError:
+                raise ValueError(f'{label} must be a number of metres, not "{raw}"')
+            if value <= 0.0:
+                raise ValueError(f'{label} must be greater than zero')
+            return value
+
+        radius = number('exploration_radius_m', 'Exploration radius')
+        excursion = number('mission_max_excursion_m', 'Max distance from start')
+        if radius is not None and excursion is None:
+            excursion = radius + self.EXCURSION_MARGIN_M
+        elif radius is not None and excursion < radius:
+            raise ValueError(
+                f'Max distance from start ({excursion:g} m) is less than the '
+                f'exploration radius ({radius:g} m); the mission would end '
+                'before it reached the edge of the area'
+            )
+
+        env = ''
+        if radius is not None:
+            env += f'EXPLORATION_RADIUS_M={radius:g} '
+        if excursion is not None:
+            env += f'MISSION_MAX_EXCURSION_M={excursion:g} '
+        return env
+
     def remote_start_command(self):
         configured = self.config.get('remote_start_command', '').strip()
         if configured:
@@ -1174,6 +1237,7 @@ class RobotConsoleApp:
             f'OPERATOR_CONSOLE_BRIDGE=true '
             f'OPERATOR_CONSOLE_URL={values["windows_url"]} '
             f'OPERATOR_CONSOLE_REFERENCE_SCAN_ON_START=true '
+            f'{self.mission_area_env()}'
             f'stdbuf -oL -eL ./scripts/run_field.sh {values["jetson_mode"]}'
         )
         return self.ssh_command(
