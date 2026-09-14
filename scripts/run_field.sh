@@ -240,11 +240,31 @@ FORWARD=(
   record_min_frame_spacing_m record_idle_frame_period_sec
 )
 
+# ROS launch guesses a value's type from how it is written, and the nodes
+# declare their parameters strictly: EXPLORATION_RADIUS_M=15 arrives as the
+# integer 15, the planner expects a float, and rclpy refuses to start the
+# node at all. The launch file already says which settings are floats - their
+# defaults have a decimal point - so a whole number given for one of those is
+# written as 15.0 before it is forwarded. This covers field.env and anything
+# the console passes on the command line.
+LAUNCH_FILE="${WORKSPACE_ROOT}/src/defect_detection/launch/defect_detection.launch.xml"
+declare -A FLOAT_ARG=()
+if [[ -f "${LAUNCH_FILE}" ]]; then
+  while IFS= read -r name; do
+    FLOAT_ARG["${name}"]=1
+  done < <(sed -nE 's/.*<arg name="([a-z_0-9]+)" default="-?[0-9]+\.[0-9]+".*/\1/p' \
+             "${LAUNCH_FILE}")
+fi
+
 ARGS=()
 for arg in "${FORWARD[@]}"; do
   var="${arg^^}"
   value="${!var:-}"
-  [[ -n "${value}" ]] && ARGS+=("${arg}:=${value}")
+  [[ -z "${value}" ]] && continue
+  if [[ -n "${FLOAT_ARG[${arg}]:-}" && "${value}" =~ ^-?[0-9]+$ ]]; then
+    value="${value}.0"
+  fi
+  ARGS+=("${arg}:=${value}")
 done
 
 # Derived from the mode and from each other, so always passed explicitly.

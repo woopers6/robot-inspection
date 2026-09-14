@@ -1211,11 +1211,14 @@ class RobotConsoleApp:
                 'before it reached the edge of the area'
             )
 
+        # str(float()) always keeps a decimal point. ROS launch reads "15" as
+        # an integer, and the planner and mission manager refuse to start when
+        # a float parameter arrives as one.
         env = ''
         if radius is not None:
-            env += f'EXPLORATION_RADIUS_M={radius:g} '
+            env += f'EXPLORATION_RADIUS_M={float(radius)} '
         if excursion is not None:
-            env += f'MISSION_MAX_EXCURSION_M={excursion:g} '
+            env += f'MISSION_MAX_EXCURSION_M={float(excursion)} '
         return env
 
     def remote_start_command(self):
@@ -1248,12 +1251,21 @@ class RobotConsoleApp:
         configured = self.config.get('remote_stop_command', '').strip()
         if configured:
             return configured.format(**self.command_values())
+        # SIGINT, not the default SIGTERM. rclpy installs a handler for
+        # SIGINT only, so SIGTERM kills the process without running
+        # destroy_node - and LeaseKeepAlive(return_at_exit=True) then never
+        # gives Spot's lease back. The next run fails to acquire it and the
+        # error blames the tablet, which is not holding it at all. Give the
+        # launch three seconds to unwind, then insist.
+        launch = 'ros2 launch defect_detection defect_detection.launch.xml'
         remote = (
-            "pkill -f 'ros2 launch defect_detection defect_detection.launch.xml' "
-            "|| true; "
-            "pkill -f 'operator_console_bridge' || true; "
+            f"pkill -INT -f '{launch}' || true; "
+            "for i in 1 2 3 4 5 6; do "
+            f"pgrep -f '{launch}' >/dev/null || break; sleep 0.5; done; "
+            f"pkill -f '{launch}' || true; "
+            "pkill -INT -f 'operator_console_bridge' || true; "
             # A Jetson started before the rename still runs the old node.
-            "pkill -f 'trimble_windows_bridge' || true"
+            "pkill -INT -f 'trimble_windows_bridge' || true"
         )
         return self.ssh_command(remote)
 
