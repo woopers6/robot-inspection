@@ -20,6 +20,9 @@ fi
 
 failures=0
 
+# Which code is about to run, and whether the pull-on-startup actually pulled.
+"${WORKSPACE_ROOT}/scripts/code_version.sh" || true
+
 fail() {
   printf 'FAIL: %s\n' "$1"
   failures=$((failures + 1))
