@@ -105,6 +105,21 @@ class RobotGoalBridge(Node):
         self.declare_parameter('arrival_yaw_tolerance_rad', 0.45)
         self.declare_parameter('arrival_stable_sec', 1.5)
         self.declare_parameter('arrival_check_period_sec', 0.25)
+        # While walking, a new exploration goal at least this far from the
+        # current one replaces it; closer ones are ignored as the same goal.
+        # This is what lets the planner steer a robot that never stops: as the
+        # map grows the frontier slides outwards and the robot follows it.
+        # 0 restores wait-until-arrived.
+        self.declare_parameter('goal_preempt_distance_m', 1.0)
+        # How often Spot is asked how the trajectory is going. The walk is
+        # watched on a timer rather than blocked on, so goals keep arriving
+        # while the robot moves.
+        self.declare_parameter('trajectory_poll_sec', 0.5)
+        # After Spot says the trajectory is finished, how long to look for
+        # the robot at the goal before calling it stopped short. Spot has
+        # already stopped by then; waiting the full arrival timeout on a
+        # stationary robot is what froze runs for 40 seconds at a time.
+        self.declare_parameter('arrival_settle_sec', 3.0)
         self.declare_parameter('http_timeout_sec', 3.0)
         self.declare_parameter('dry_run_arrival_delay_sec', 3.0)
         self.declare_parameter(
@@ -186,6 +201,15 @@ class RobotGoalBridge(Node):
         self.arrival_check_period = self.get_parameter(
             'arrival_check_period_sec'
         ).get_parameter_value().double_value
+        self.goal_preempt_distance = self.get_parameter(
+            'goal_preempt_distance_m'
+        ).get_parameter_value().double_value
+        self.trajectory_poll = self.get_parameter(
+            'trajectory_poll_sec'
+        ).get_parameter_value().double_value
+        self.arrival_settle = self.get_parameter(
+            'arrival_settle_sec'
+        ).get_parameter_value().double_value
         self.http_timeout = self.get_parameter(
             'http_timeout_sec'
         ).get_parameter_value().double_value
@@ -243,6 +267,13 @@ class RobotGoalBridge(Node):
         self.arrival_timer = None
         self.dry_run_timer = None
         self.record_timer = None
+        self.command_id = None
+        self.trajectory_timer = None
+        self.trajectory_sent_sec = None
+        self.trajectory_status = None
+        self.arrival_deadline = None
+        self.last_arrival_error = None
+        self.last_arrival_logged = None
         self.record_seq = 0
         self.spot = None
         self.blocking_stand = None
@@ -287,33 +318,62 @@ class RobotGoalBridge(Node):
             # has turned for home. Walking to one would undo the return.
             return
         if self.active_goal is not None:
-            self.publish_status('busy; ignoring new inspection goal')
+            if not self.should_preempt(goal):
+                return
+            self.preempt_active_goal()
+            self.start_goal(goal, replanned=True)
             return
         self.start_goal(goal)
 
+    def should_preempt(self, goal):
+        if self.goal_preempt_distance <= 0.0:
+            return False
+        if self.backend not in ('spot_sdk', 'spot_sdk_record'):
+            return False
+        active = self.active_goal
+        if active.header.frame_id != goal.header.frame_id:
+            return False
+        moved = math.hypot(
+            goal.pose.position.x - active.pose.position.x,
+            goal.pose.position.y - active.pose.position.y,
+        )
+        return moved >= self.goal_preempt_distance
+
+    def preempt_active_goal(self):
+        """Drop the current goal without reporting it arrived.
+
+        Spot follows the newest mobility command it is given, so sending the
+        next trajectory is what actually changes where the robot walks; this
+        only stops the bridge watching the old one. Every timer that could
+        finish a goal is cancelled, or it would fire later and finish the
+        replacement instead.
+        """
+        self.cancel_arrival_timer()
+        self.stop_trajectory_watch()
+        for name in ('record_timer', 'dry_run_timer'):
+            timer = getattr(self, name)
+            if timer is not None:
+                timer.cancel()
+                setattr(self, name, None)
+        self.active_goal = None
+        self.active_goal_started_sec = None
+        self.arrival_stable_since = None
+        self.arrival_deadline = None
+
     def return_goal_callback(self, goal):
         if self.active_goal is not None:
-            # Spot takes the newest mobility command as the one to follow,
-            # so the new trajectory is what actually replaces the old walk;
-            # this just stops waiting on the old goal's arrival.
-            self.cancel_arrival_timer()
-            # The record and dry-run backends finish a goal on a timer. Left
-            # running, it would fire mid-way through the return leg and
-            # declare that leg arrived instead of the one it was set for.
-            for name in ('record_timer', 'dry_run_timer'):
-                timer = getattr(self, name)
-                if timer is not None:
-                    timer.cancel()
-                    setattr(self, name, None)
-            self.finish_goal('preempted by a return-home leg', arrived=False)
+            self.preempt_active_goal()
         self.start_goal(goal)
 
-    def start_goal(self, goal):
+    def start_goal(self, goal, replanned=False):
         self.active_goal = goal
         self.active_goal_started_sec = time.monotonic()
         self.arrival_stable_since = None
+        self.arrival_deadline = None
+        self.last_arrival_logged = None
         self.publish_status(
-            f'goal received: {goal.header.frame_id} '
+            f'{"replanned to" if replanned else "goal received:"} '
+            f'{goal.header.frame_id} '
             f'x={goal.pose.position.x:.2f}, y={goal.pose.position.y:.2f}'
         )
         if self.backend == 'nav2':
@@ -397,9 +457,12 @@ class RobotGoalBridge(Node):
             if self.record_only:
                 self.record_withheld_command(goal, goal_x, goal_y, goal_heading)
                 return
-            command_id = self.command_spot_to_goal(goal_x, goal_y, goal_heading)
-            self.wait_for_spot_goal(command_id)
+            self.command_id = self.command_spot_to_goal(
+                goal_x, goal_y, goal_heading
+            )
+            self.watch_trajectory()
         except Exception as error:
+            self.stop_trajectory_watch()
             self.finish_goal(f'spot sdk command failed: {error}', arrived=False)
 
     def spot_goal_coordinates(self, goal):
@@ -709,24 +772,88 @@ class RobotGoalBridge(Node):
         self.blocking_stand = blocking_stand
         self.publish_status(f'connected to Spot at {self.spot_ip}')
 
-    def wait_for_spot_goal(self, command_id):
-        try:
-            from bosdyn.client.robot_command import block_for_trajectory_cmd
-        except ImportError:
-            block_for_trajectory_cmd = None
+    def watch_trajectory(self):
+        """Follow the walk on a timer instead of blocking until it ends.
 
-        if block_for_trajectory_cmd is None:
-            time.sleep(min(self.spot_goal_duration, self.spot_arrival_timeout))
-            self.confirm_arrival_or_finish('spot sdk command duration elapsed')
+        block_for_trajectory_cmd held this node for the whole walk: no new
+        goal could be received, so the planner could not steer, and it
+        logged every poll - several lines a second. A timer leaves the node
+        free to take the next goal mid-stride and logs only status changes.
+        """
+        self.stop_trajectory_watch()
+        self.trajectory_sent_sec = time.monotonic()
+        self.trajectory_status = None
+        self.trajectory_timer = self.create_timer(
+            max(0.1, self.trajectory_poll), self.trajectory_tick
+        )
+
+    def stop_trajectory_watch(self):
+        if self.trajectory_timer is not None:
+            self.trajectory_timer.cancel()
+            self.trajectory_timer = None
+
+    def trajectory_tick(self):
+        if self.active_goal is None or self.command_id is None:
+            self.stop_trajectory_watch()
+            return
+        try:
+            status, movement, final = self.trajectory_feedback(self.command_id)
+        except Exception as error:
+            self.stop_trajectory_watch()
+            self.finish_goal(f'spot trajectory feedback failed: {error}',
+                             arrived=False)
             return
 
-        result = block_for_trajectory_cmd(
-            self.spot_command_client,
-            command_id,
-            timeout_sec=self.spot_arrival_timeout,
-            logger=self.get_logger(),
+        summary = ', '.join(v for v in (status, final) if v)
+        if summary and summary != self.trajectory_status:
+            self.trajectory_status = summary
+            self.publish_status(f'trajectory: {summary}')
+
+        status = status or ''
+        finished = (
+            'STOPPED' in status
+            or 'AT_GOAL' in status
+            or ('NEAR_GOAL' in status and 'SETTLED' in (movement or ''))
+            or ('BLOCKED' in (final or '') and 'SETTLED' in (movement or ''))
         )
-        self.confirm_arrival_or_finish(f'spot sdk trajectory completed: {result}')
+        timed_out = (
+            time.monotonic() - self.trajectory_sent_sec
+            >= self.spot_goal_duration
+        )
+        if not (finished or timed_out):
+            return
+        self.stop_trajectory_watch()
+        detail = f'trajectory finished ({summary})' if finished else 'trajectory timed out'
+        if self.arrival_check_source != 'tf':
+            self.finish_goal(detail)
+            return
+        # Spot has stopped. Confirm it is at the goal, briefly.
+        self.arrival_deadline = time.monotonic() + max(
+            self.arrival_settle, self.arrival_stable_sec + 0.5
+        )
+        self.confirm_arrival_or_finish(detail)
+
+    def trajectory_feedback(self, command_id):
+        """Spot's own view of the walk, by enum name so any SDK version reads.
+
+        Returns (status, body_movement_status, final_goal_status); a field the
+        installed SDK does not have comes back as None.
+        """
+        response = self.spot_command_client.robot_command_feedback(command_id)
+        se2 = (
+            response.feedback.synchronized_feedback
+            .mobility_command_feedback.se2_trajectory_feedback
+        )
+
+        def name(field):
+            try:
+                number = getattr(se2, field)
+                enum = se2.DESCRIPTOR.fields_by_name[field].enum_type
+                return enum.values_by_number[number].name
+            except (AttributeError, KeyError):
+                return None
+
+        return name('status'), name('body_movement_status'), name('final_goal_status')
 
     def record_withheld_command(self, goal, goal_x, goal_y, goal_heading):
         """Write down the motion command, then decline to send it.
@@ -841,7 +968,12 @@ class RobotGoalBridge(Node):
             self.cancel_arrival_timer()
             return
 
-        if (
+        if self.arrival_deadline is not None:
+            if time.monotonic() >= self.arrival_deadline:
+                self.cancel_arrival_timer()
+                self.finish_goal(self.stopped_short_detail(), arrived=False)
+                return
+        elif (
             self.active_goal_started_sec is not None
             and time.monotonic() - self.active_goal_started_sec
             > self.spot_arrival_timeout
@@ -855,10 +987,18 @@ class RobotGoalBridge(Node):
             self.arrival_stable_since = None
             return
         distance_error, yaw_error = error
-        self.publish_status(
-            'arrival check: '
-            f'distance={distance_error:.2f}m, yaw={yaw_error:.2f}rad'
-        )
+        self.last_arrival_error = error
+        last = self.last_arrival_logged
+        if (
+            last is None
+            or abs(distance_error - last[0]) >= 0.1
+            or abs(yaw_error - last[1]) >= 0.1
+        ):
+            self.last_arrival_logged = error
+            self.publish_status(
+                'arrival check: '
+                f'distance={distance_error:.2f}m, yaw={yaw_error:.2f}rad'
+            )
         if (
             distance_error <= self.arrival_position_tolerance
             and yaw_error <= self.arrival_yaw_tolerance
@@ -874,6 +1014,15 @@ class RobotGoalBridge(Node):
             return
 
         self.arrival_stable_since = None
+
+    def stopped_short_detail(self):
+        if self.last_arrival_error is None:
+            return 'stopped; arrival could not be confirmed'
+        distance, yaw = self.last_arrival_error
+        spot = f'; Spot reported {self.trajectory_status}' if self.trajectory_status else ''
+        return (
+            f'stopped short: {distance:.2f}m and {yaw:.2f}rad from the goal{spot}'
+        )
 
     def arrival_error(self, goal):
         try:
@@ -910,6 +1059,8 @@ class RobotGoalBridge(Node):
         self.active_goal = None
         self.active_goal_started_sec = None
         self.arrival_stable_since = None
+        self.arrival_deadline = None
+        self.last_arrival_error = None
 
     def publish_status(self, message):
         status = String()

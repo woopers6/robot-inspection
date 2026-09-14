@@ -167,3 +167,49 @@ def lookup_travel_distance(distances, cell, factor, radius=1):
             distances, [cell[0]], [cell[1]], factor, radius
         )[0]
     )
+
+
+def route_point(distances, cell, lookahead_m, radius=1):
+    """The point ``lookahead_m`` along the walk from the start to ``cell``.
+
+    ``distances`` is a travel_distance_field, so every reachable cell holds
+    its walking distance from the start and stepping to the lowest
+    neighbour follows the shortest route back. Walking that downhill from
+    the goal until the distance falls to ``lookahead_m`` lands on the route
+    itself - round a corner rather than through it.
+
+    That is the point to hand the robot. A frontier goal is usually behind
+    something, since that is why it is still unknown, and a legged robot
+    given only the endpoint walks straight at it and stops against the
+    corner in between. ``cell`` and the result are coarse-grid (row, col);
+    returns None when the goal is not reachable.
+    """
+    height, width = distances.shape
+    row, col = cell
+    best = None
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            y, x = row + dy, col + dx
+            if 0 <= y < height and 0 <= x < width and np.isfinite(distances[y, x]):
+                if best is None or distances[y, x] < distances[best]:
+                    best = (y, x)
+    if best is None:
+        return None
+    y, x = best
+    while distances[y, x] > lookahead_m:
+        step = None
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                ny, nx = y + dy, x + dx
+                if (
+                    0 <= ny < height and 0 <= nx < width
+                    and distances[ny, nx] < distances[y, x]
+                    and (step is None or distances[ny, nx] < distances[step])
+                ):
+                    step = (ny, nx)
+        if step is None:
+            break
+        y, x = step
+    return y, x

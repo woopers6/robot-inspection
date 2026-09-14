@@ -217,6 +217,8 @@ FORWARD=(
   map_depth_max_points_per_update mission_no_frontier_patience_sec
   mission_breadcrumb_min_spacing_m mission_scan_phase_enabled
   mission_return_stall_sec mission_return_leg_attempts
+  planner_planning_period_sec planner_heading_weight goal_preempt_distance_m
+  trajectory_poll_sec arrival_settle_sec
   scan_leg_timeout_sec scan_settle_sec
   scan_min_shared_landmark_extent_m scan_min_shared_landmark_spread_m scan_min_shared_bearing_sectors
   scan_landmark_sector_count scan_reference_scan_at_start scan_candidate_spacing_m

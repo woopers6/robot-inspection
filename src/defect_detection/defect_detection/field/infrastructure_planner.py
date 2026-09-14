@@ -13,6 +13,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from defect_detection.field.grid_utils import (
     lookup_travel_distances,
+    route_point,
     travel_distance_field,
 )
 
@@ -128,6 +129,28 @@ class InfrastructurePlanner(Node):
         # travel_decay_m). A larger decay tolerates longer drives for a big
         # payoff; a smaller one keeps the robot greedy and nearby (faster).
         self.declare_parameter('travel_decay_m', 8.0)
+        # Keep walking the way it is already going. Without this, open ground
+        # gives one frontier ring around the robot, every direction scores the
+        # same, and each replan can pick a cell on a different side - so the
+        # robot shuffles on the spot instead of sweeping outwards. Candidate
+        # cells are down-weighted by exp(weight * (cos(turn) - 1)): straight
+        # ahead keeps full score, a right-angle turn about a fifth at 1.5, a
+        # reversal almost nothing. A big frontier behind still wins once
+        # nothing is left ahead. 0 disables it.
+        self.declare_parameter('heading_weight', 1.5)
+        # Send the robot a point this far along the walkable route to the
+        # frontier, not the frontier itself. The frontier is usually behind
+        # something; given only that endpoint, Spot walks straight at it and
+        # stops against the corner in between. Re-sent every tick, the point
+        # slides along the route ahead of the robot. 0 sends the frontier.
+        self.declare_parameter('goal_lookahead_m', 3.0)
+        # Give up on a frontier the robot has made no progress towards for
+        # this long - it is behind glass, a drop, something the map has not
+        # caught - and keep away from it for a while. Without this, heading
+        # persistence picks the same unreachable goal forever.
+        self.declare_parameter('stuck_sec', 10.0)
+        self.declare_parameter('avoid_radius_m', 2.0)
+        self.declare_parameter('avoid_sec', 45.0)
         # Measure the distance to a frontier as a walk through *observed*
         # free space rather than as a straight line, and refuse frontiers
         # further than max_goal_travel_m away (0 disables the cap).
@@ -186,6 +209,21 @@ class InfrastructurePlanner(Node):
         self.travel_decay = self.get_parameter(
             'travel_decay_m'
         ).get_parameter_value().double_value
+        self.heading_weight = self.get_parameter(
+            'heading_weight'
+        ).get_parameter_value().double_value
+        self.goal_lookahead = self.get_parameter(
+            'goal_lookahead_m'
+        ).get_parameter_value().double_value
+        self.stuck_sec = self.get_parameter(
+            'stuck_sec'
+        ).get_parameter_value().double_value
+        self.avoid_radius = self.get_parameter(
+            'avoid_radius_m'
+        ).get_parameter_value().double_value
+        self.avoid_sec = self.get_parameter(
+            'avoid_sec'
+        ).get_parameter_value().double_value
         self.use_travel_distance = self.get_parameter(
             'use_travel_distance'
         ).get_parameter_value().bool_value
@@ -223,7 +261,17 @@ class InfrastructurePlanner(Node):
         )
         self.latest_map = None
         self.last_goal_time = 0.0
-        self.last_goal_key = None
+        # Where the last goal went, to keep heading that way, and where the
+        # last *logged* goal went, so a goal re-sent every tick is not also
+        # logged every tick.
+        self.last_goal_xy = None
+        self.last_logged_goal_xy = None
+        # The frontier being headed for (last_goal_xy is the point along the
+        # route to it), where the robot last made progress, and frontiers
+        # given up on: (x, y, until).
+        self.frontier_xy = None
+        self.progress_anchor = None
+        self.avoided = []
         # The mission start pose, latched the first time the robot is
         # localized; the exploration radius is measured from here.
         self.home = None
@@ -264,6 +312,9 @@ class InfrastructurePlanner(Node):
 
     def plan_tick(self):
         if not self.enabled or not self.allow_exploration:
+            # Paused for scanning or the walk home. Standing still then is not
+            # being stuck, so progress is measured afresh on resuming.
+            self.progress_anchor = None
             return
         now = time.monotonic()
         if now - self.last_goal_time < self.goal_cooldown:
@@ -271,8 +322,9 @@ class InfrastructurePlanner(Node):
         robot = self.robot_position()
         if robot is None:
             return
+        self.check_progress(robot, now)
         if self.home is None:
-            self.home = robot
+            self.home = robot[:2]
             self.get_logger().info(
                 f'Latched mission start: x={robot[0]:.2f}, y={robot[1]:.2f}; '
                 f'exploring within {self.exploration_radius:.1f}m of it'
@@ -281,7 +333,9 @@ class InfrastructurePlanner(Node):
         if self.latest_map is None:
             self.publish_status('waiting for the occupancy map')
             return
-        frontier = self.select_frontier(self.latest_map, robot[0], robot[1])
+        frontier = self.select_frontier(
+            self.latest_map, robot[0], robot[1], self.momentum(robot)
+        )
         if frontier is None:
             self.publish_status('no frontier found')
             return
@@ -302,9 +356,54 @@ class InfrastructurePlanner(Node):
             )
             return None
         translation = transform.transform.translation
-        return translation.x, translation.y
+        rotation = transform.transform.rotation
+        yaw = math.atan2(
+            2.0 * (rotation.w * rotation.z + rotation.x * rotation.y),
+            1.0 - 2.0 * (rotation.y * rotation.y + rotation.z * rotation.z),
+        )
+        return translation.x, translation.y, yaw
 
-    def select_frontier(self, grid, robot_x, robot_y):
+    def check_progress(self, robot, now):
+        self.avoided = [a for a in self.avoided if a[2] > now]
+        anchor = self.progress_anchor
+        if anchor is None or math.hypot(robot[0] - anchor[0], robot[1] - anchor[1]) >= 0.5:
+            self.progress_anchor = (robot[0], robot[1], now)
+            return
+        if (
+            self.frontier_xy is None
+            or self.stuck_sec <= 0.0
+            or now - anchor[2] < self.stuck_sec
+        ):
+            return
+        x, y = self.frontier_xy
+        self.avoided.append((x, y, now + self.avoid_sec))
+        self.publish_status(
+            f'no progress towards the frontier at x={x:.2f}, y={y:.2f} for '
+            f'{self.stuck_sec:.0f}s; avoiding it for {self.avoid_sec:.0f}s'
+        )
+        # Drop the momentum that kept pointing at it.
+        self.frontier_xy = None
+        self.last_goal_xy = None
+        self.progress_anchor = (robot[0], robot[1], now)
+
+    def momentum(self, robot):
+        """The direction the robot is travelling in, for heading_weight.
+
+        The direction to the goal it is walking to, while it has one ahead of
+        it; its own heading once it has got there, which is the same thing
+        since goals face their direction of travel.
+        """
+        # The frontier, not the point along the route to it: round a corner
+        # the route bends away from where the robot is really heading.
+        target = getattr(self, 'frontier_xy', None) or self.last_goal_xy
+        if target is not None:
+            dx = target[0] - robot[0]
+            dy = target[1] - robot[1]
+            if math.hypot(dx, dy) > 0.5:
+                return math.atan2(dy, dx)
+        return robot[2]
+
+    def select_frontier(self, grid, robot_x, robot_y, momentum=None):
         """Return the world (x, y) of the best frontier to drive to.
 
         Best = highest cost/utility score across every frontier cluster
@@ -387,64 +486,69 @@ class InfrastructurePlanner(Node):
                 cells = cells[inside]
                 cell_x = cell_x[inside]
                 cell_y = cell_y[inside]
+            avoided = getattr(self, 'avoided', None)
+            if avoided:
+                keep = np.ones(len(cells), dtype=bool)
+                for ax, ay, _ in avoided:
+                    keep &= np.hypot(cell_x - ax, cell_y - ay) > self.avoid_radius
+                if not keep.any():
+                    continue
+                cells = cells[keep]
+                cell_x = cell_x[keep]
+                cell_y = cell_y[keep]
             if distances is None:
-                # Aim at the closest cell that is far enough to be worth
-                # walking to - the same rule the travel-distance branch uses
-                # below, and for the same reason. Judging the cluster by its
-                # centroid fails outright on open ground: the frontier is a
-                # closed ring, the centroid lands on the robot, the distance
-                # comes out near zero and the entire frontier is rejected as
-                # "too close" on every tick, forever.
                 cluster_distances = np.hypot(
                     cell_x - robot_x, cell_y - robot_y
                 )
                 worthwhile = cluster_distances >= self.min_frontier_distance
-                if not worthwhile.any():
-                    continue
-                candidates = np.where(worthwhile, cluster_distances, np.inf)
-                closest = int(np.argmin(candidates))
-                distance = float(candidates[closest])
-                nearest = (
-                    int(cells[closest, 0]),
-                    int(cells[closest, 1]),
-                )
             else:
-                # Aim at the *closest reachable* cell of the cluster instead.
-                # A short-range sensor leaves one big frontier ring around
-                # everywhere the robot has been, and judging that whole ring
-                # by the cell nearest its centroid would put the goal on the
-                # far side of it - and let one distance cap reject the entire
-                # frontier while most of it was a few steps away.
                 cluster_distances = lookup_travel_distances(
                     distances, cells[:, 1], cells[:, 0], factor
                 )
                 if not np.isfinite(cluster_distances).any():
                     unreachable += 1
                     continue
-                # ...but not so close that walking there reveals nothing. The
-                # robot is often standing right against the frontier ring, and
-                # judging the cluster by a cell under its feet would reject
-                # the whole thing.
-                worthwhile = cluster_distances >= self.min_frontier_distance
+                worthwhile = (
+                    np.isfinite(cluster_distances)
+                    & (cluster_distances >= self.min_frontier_distance)
+                )
                 if self.max_goal_travel > 0.0:
                     worthwhile &= cluster_distances <= self.max_goal_travel
-                if not worthwhile.any():
-                    continue
-                candidates = np.where(worthwhile, cluster_distances, np.inf)
-                closest = int(np.argmin(candidates))
-                distance = float(candidates[closest])
-                nearest = (
-                    int(cells[closest, 0]),
-                    int(cells[closest, 1]),
-                )
-            # Utility is the whole cluster; cost is the walk to its nearest
-            # worthwhile cell. Both branches now pick that cell the same way.
-            score = len(cluster) * math.exp(-distance / self.travel_decay)
-            if score > best_score:
-                best_score = score
+            # Cells closer than min_frontier_distance are skipped: the robot is
+            # often standing right against the frontier, and walking half a
+            # metre reveals nothing.
+            if not worthwhile.any():
+                continue
+
+            # Score every worthwhile cell rather than just the nearest one.
+            # Utility is the cluster's size, cost is the walk, and heading
+            # keeps the robot sweeping one way rather than dithering between
+            # sides of the same ring.
+            walk = cluster_distances[worthwhile]
+            goal_x = cell_x[worthwhile]
+            goal_y = cell_y[worthwhile]
+            scores = len(cluster) * np.exp(-walk / self.travel_decay)
+            if momentum is not None and self.heading_weight > 0.0:
+                bearing = np.arctan2(goal_y - robot_y, goal_x - robot_x)
+                alignment = np.cos(bearing - momentum)
+                scores = scores * np.exp(self.heading_weight * (alignment - 1.0))
+            pick = int(np.argmax(scores))
+            if scores[pick] > best_score:
+                best_score = float(scores[pick])
+                best = (float(goal_x[pick]), float(goal_y[pick]))
+        self.frontier_xy = best
+        lookahead = getattr(self, 'goal_lookahead', 0.0)
+        if best is not None and distances is not None and lookahead > 0.0:
+            cell = (
+                math.floor((best[1] - origin_y) / resolution) // factor,
+                math.floor((best[0] - origin_x) / resolution) // factor,
+            )
+            point = route_point(distances, cell, lookahead)
+            if point is not None:
+                # Centre of that coarse block, back in world coordinates.
                 best = (
-                    origin_x + (nearest[0] + 0.5) * resolution,
-                    origin_y + (nearest[1] + 0.5) * resolution,
+                    origin_x + (point[1] * factor + factor / 2.0) * resolution,
+                    origin_y + (point[0] * factor + factor / 2.0) * resolution,
                 )
         if best is None and unreachable:
             self.publish_status(
@@ -466,26 +570,34 @@ class InfrastructurePlanner(Node):
         return goal
 
     def publish_goal(self, goal, reason):
-        key = (
-            reason,
-            round(goal.pose.position.x, 2),
-            round(goal.pose.position.y, 2),
-        )
-        if key == self.last_goal_key:
-            return
-        self.last_goal_key = key
+        """Send the goal every tick, and let the goal bridge decide.
+
+        Re-sending is what keeps the robot moving: the bridge swaps to a goal
+        that has moved far enough and ignores one that has not, so a goal that
+        slides outwards as the map grows is followed without the robot ever
+        stopping. Only a goal that has actually moved is logged.
+        """
+        x = goal.pose.position.x
+        y = goal.pose.position.y
         self.last_goal_time = time.monotonic()
+        self.last_goal_xy = (x, y)
         self.goal_publisher.publish(goal)
+        last = self.last_logged_goal_xy
+        moved = last is None or math.hypot(x - last[0], y - last[1]) >= 1.0
+        if moved:
+            self.last_logged_goal_xy = (x, y)
         self.publish_status(
-            f'published {reason} goal: '
-            f'x={goal.pose.position.x:.2f}, y={goal.pose.position.y:.2f}'
+            f'published {reason} goal: x={x:.2f}, y={y:.2f}', log=moved
         )
 
-    def publish_status(self, message):
+    def publish_status(self, message, log=True):
+        # Always on the topic: the mission manager reads it to tell a map with
+        # frontiers left from one without.
         status = String()
         status.data = message
         self.status_publisher.publish(status)
-        self.get_logger().info(message)
+        if log:
+            self.get_logger().info(message)
 
 
 def main(args=None):

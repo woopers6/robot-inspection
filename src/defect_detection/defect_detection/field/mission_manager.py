@@ -343,6 +343,7 @@ class MissionManager(Node):
             )
             return
 
+        self.drop_breadcrumb(pose)
         reason = self.end_condition(pose)
         if reason is not None:
             if self.scan_phase_enabled:
@@ -583,9 +584,19 @@ class MissionManager(Node):
                 'arrived_sec': time.time(),
             }
         )
-        if self.breadcrumbs:
-            last = self.breadcrumbs[-1]
-            spacing = math.hypot(pose[0] - last[0], pose[1] - last[1])
+        self.drop_breadcrumb(pose)
+
+    def drop_breadcrumb(self, pose):
+        """Remember a point on the route, for retracing it home.
+
+        Called as the robot moves, not only when it arrives somewhere. A
+        robot that follows a goal sliding ahead of it rarely arrives at
+        anything, and with breadcrumbs only on arrival the way home would be
+        a straight line back to the start through whatever lies between.
+        """
+        reference = self.breadcrumbs[-1] if self.breadcrumbs else self.start_pose
+        if reference is not None:
+            spacing = math.hypot(pose[0] - reference[0], pose[1] - reference[1])
             if spacing < self.breadcrumb_min_spacing:
                 return
         self.breadcrumbs.append(pose)
