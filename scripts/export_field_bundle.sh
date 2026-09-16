@@ -16,10 +16,12 @@ rsync -a \
   --exclude '__pycache__/' \
   --exclude '.runtime/' \
   --exclude 'config/field.env' \
+  --exclude 'config/credentials.env' \
+  --exclude 'config/local.env' \
   --exclude 'spot_field_bundle.tar.gz' \
   "${WORKSPACE_ROOT}/" \
   "${STAGING_DIR}/ros2_ws/"
 
 tar -C "${STAGING_DIR}" -czf "${OUTPUT_PATH}" ros2_ws
 printf 'Created field bundle: %s\n' "${OUTPUT_PATH}"
-printf 'Credentials in config/field.env were not included.\n'
+printf 'config/credentials.env and config/local.env were not included.\n'

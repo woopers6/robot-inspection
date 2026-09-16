@@ -409,7 +409,7 @@ ros2 topic hz /depth/points     # while ./scripts/run_field.sh mission is up
 > odometry — drift‑corrected and gravity‑aligned. Spot's leg/joint‑encoder
 > (`odom`) frame is **not** used at all. Nothing extra to run: the
 > `spot_localization_bridge` publishes it, and `SPOT_LOCALIZATION=true` in
-> `field.env` turns it on.
+> `config/site.env` turns it on.
 
 > **Checking the cameras line up.** In RViz, colour `/depth/points` by
 > `intensity` and look straight down at the robot. Every point is tagged with
@@ -463,20 +463,35 @@ red `Failed` lines.
 
 ### 1.11 Configure your site settings
 
-**What this is:** one file holds all your site‑specific values (Spot's password,
-the robot console's address, etc.). Copy the template and edit it:
+**What this is:** the settings are split across three files so that pulling new
+code never collides with anything you typed on the robot:
+
+| File | In git? | What goes in it |
+|---|---|---|
+| `config/site.env` | yes | every mission setting — change it on your computer and push |
+| `config/credentials.env` | no | Spot's username and password, typed once on the robot |
+| `config/local.env` | no | optional: a setting that should differ on this one robot |
+
+Later files win over earlier ones. The only one you have to create is the
+credentials file:
 
 ```bash
 cd ~/ros2_ws
-cp config/field.env.example config/field.env
-nano config/field.env            # or any editor
+cp config/credentials.env.example config/credentials.env
+chmod 600 config/credentials.env
+nano config/credentials.env      # SPOT_USERNAME and SPOT_PASSWORD
 ```
 
-At minimum, set:
-- `SPOT_IP`, `SPOT_USERNAME`, `SPOT_PASSWORD` — how to reach and log into Spot.
-- `OPERATOR_CONSOLE_URL` — the robot console on Spot's Wi‑Fi, e.g.
-  `http://192.168.80.20:8765`
-  (you'll finalize this in Part 3).
+Don't edit `config/site.env` on the robot itself: git would refuse the next pull
+that changes it, and the robot would quietly keep running old code. Put a
+robot-specific value in `config/local.env` instead.
+
+Check in `config/site.env` that:
+- `SPOT_IP` is how the Jetson reaches Spot.
+- `OPERATOR_CONSOLE_URL` is the robot console on Spot's Wi‑Fi, e.g.
+  `http://192.168.80.20:8765` (you'll finalize this in Part 3). The console
+  also sends its own address every time it starts a mission, which overrides
+  this.
 
 Everything else has a working default. There is no camera driver to point at:
 Spot's depth cameras are published by our own node on `/depth/points`, and
@@ -841,7 +856,7 @@ one line per key and the permissions above are right.
 | `windows_advertise_host` | **this machine's** `192.168.80.x` from step 4. Never leave this blank — see step 4. |
 | `jetson_mode` | `test` for the first runs, `mission` after |
 
-**On the Jetson**, in `config/field.env`:
+**In `config/site.env`** (push it, or put it in `config/local.env` on the Jetson):
 
 ```bash
 OPERATOR_CONSOLE_URL=http://192.168.80.20:8765   # the console's address, step 4
@@ -1006,7 +1021,7 @@ and the robot console with no mapping, planning or mission, for checking the
 wiring. Run `./scripts/run_field.sh --help` for the details.
 
 `test` mode ignores whatever `ROBOT_GOAL_BRIDGE` and `ROBOT_GOAL_BACKEND` say
-in `config/field.env` and forces the recording backend, so a rehearsal cannot
+in the config and forces the recording backend, so a rehearsal cannot
 turn into a real run by leftover config.
 
 ---
@@ -1054,7 +1069,7 @@ work through these in order, they are the three real causes:
    [step 7](#step-7--point-the-two-machines-at-each-other).
 
 **The map stays empty / the robot never picks a goal on an open site** —
-check `SPOT_DEPTH_PUBLISH_FREE_RAYS=true` in `field.env`. Turning it off means
+check `SPOT_DEPTH_PUBLISH_FREE_RAYS=true` in `config/site.env`. Turning it off means
 only things the cameras actually saw get into the map, and in an open yard
 that is nothing at all, so no cell is ever marked free and the frontier
 planner has nowhere to send the robot.
@@ -1066,7 +1081,7 @@ so raise it only as far as the site needs.
 
 **A hole in the map right under the robot** — the depth cameras aren't feeding
 the map. Check the point‑cloud topic exists (`ros2 topic hz /depth/points`) and
-that your `MAP_DEPTH_POINTS_TOPIC` in `field.env` matches `ros2 topic list`.
+that your `MAP_DEPTH_POINTS_TOPIC` in `config/site.env` matches `ros2 topic list`.
 
 **The map only ever reaches a few metres** — that is the sensor, not a fault.
 Spot's stereo tops out around 4 m.
@@ -1096,6 +1111,6 @@ leg‑encoder odometry is not used.)
   map).
 - **Payload port / GXP** — the port on Spot's back that powers and networks the
   Jetson.
-- **field.env** — your one settings file (`config/field.env`).
+- **site.env / credentials.env** — the mission settings (in git) and Spot's login (on the robot only).
 - **Bridge app** — the Windows program that relays scan requests between the
   Jetson and Trimble Perspective.

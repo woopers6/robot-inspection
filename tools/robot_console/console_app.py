@@ -454,8 +454,8 @@ class RobotConsoleApp:
         # and a file dialog on every Finish Mission is pure friction.
         'file_scan_on_finish': False,
         # Mission area, sent to the Jetson with every Start Mission so it can
-        # be changed from here instead of by editing field.env on the robot.
-        # Blank means "don't override": the Jetson's own field.env applies.
+        # be changed from here instead of by editing the config on the robot.
+        # Blank means "don't override": the Jetson's config/site.env applies.
         'exploration_radius_m': '',
         'mission_max_excursion_m': '',
         # Where the operator's end-of-mission E57 export is filed.
@@ -714,7 +714,7 @@ class RobotConsoleApp:
         area = self.add_section(
             form, 'Mission area',
             'Sent to the Jetson each time you press Start Mission. Blank uses '
-            'the Jetson\'s field.env.',
+            'the Jetson\'s config/site.env.',
         )
         self.add_entry(area, 'exploration_radius_m', 'Exploration radius (m)',
                        'How far from the start pose the robot explores.')

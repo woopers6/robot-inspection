@@ -9,13 +9,13 @@ MODE="${1:-mission}"
 WORKSPACE_ROOT="$(
   cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd
 )"
-CONFIG_FILE="${FIELD_CONFIG:-${WORKSPACE_ROOT}/config/field.env}"
-
-if [[ -f "${CONFIG_FILE}" ]]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "${CONFIG_FILE}"
-  set +a
+# run_field.sh has already loaded the config and applied the console's
+# command-line values. Loading it again here would put the file's values back
+# over them, and preflight would check a console URL nothing is using.
+if [[ -z "${FIELD_CONFIG_LOADED:-}" ]]; then
+  # shellcheck source=scripts/field_config.sh
+  source "${WORKSPACE_ROOT}/scripts/field_config.sh"
+  load_field_config >/dev/null || true
 fi
 
 failures=0
@@ -41,7 +41,7 @@ else
 fi
 
 if [[ -z "${SPOT_IP:-}" ]]; then
-  fail "SPOT_IP is not set in ${CONFIG_FILE}"
+  fail "SPOT_IP is not set (config/site.env)"
 elif command -v ping >/dev/null 2>&1; then
   if ping -c 1 -W 2 "${SPOT_IP}" >/dev/null 2>&1; then
     printf 'OK:   Spot is reachable at %s\n' "${SPOT_IP}"
@@ -58,7 +58,7 @@ elif [[ -n "${SPOT_PAYLOAD_GUID:-}" && -n "${SPOT_PAYLOAD_SECRET:-}" ]]; then
   printf '      (the payload must also be authorized in Spot admin, or\n'
   printf '       these fail silently)\n'
 else
-  fail 'no Spot credentials: set SPOT_USERNAME/SPOT_PASSWORD or SPOT_PAYLOAD_GUID/SECRET'
+  fail 'no Spot credentials: put SPOT_USERNAME and SPOT_PASSWORD in config/credentials.env (see config/credentials.env.example)'
 fi
 
 # The old TRIMBLE_* names still work; run_field.sh maps them before this
@@ -96,7 +96,7 @@ else
     "${ROBOT_GOAL_BRIDGE:-false}"
   printf '      and publish goals but never walk - no goal bridge is started.\n'
   printf '      Set ROBOT_GOAL_BRIDGE=true in %s to drive.\n' \
-    "${FIELD_CONFIG:-config/field.env}"
+    "${FIELD_CONFIG:-config/site.env}"
 fi
 
 if ((failures > 0)); then

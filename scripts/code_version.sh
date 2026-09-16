@@ -83,7 +83,7 @@ if [[ -n "${fetched}" ]] && counts="$(git_ rev-list --left-right --count HEAD...
 fi
 
 # A tracked file edited on the Jetson makes `git pull` refuse whenever the
-# same file changes upstream - config/field.env with credentials in it, most
+# same file changes upstream - a config file with credentials typed into it, most
 # often - and the robot quietly keeps running old code.
 changed="$(git_ status --porcelain --untracked-files=no | awk '{print $2}' | paste -sd ' ')"
 if [[ -n "${changed}" ]]; then

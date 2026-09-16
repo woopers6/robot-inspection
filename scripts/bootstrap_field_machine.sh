@@ -28,10 +28,12 @@ fi
 
 colcon build --symlink-install
 
-if [[ ! -f config/field.env ]]; then
-  cp config/field.env.example config/field.env
-  chmod 600 config/field.env
-  echo "Created config/field.env. Add site-specific field settings before use."
+# Settings come from config/site.env, which is in git. Only the login is
+# local, and it is created empty so there is an obvious place to put it.
+if [[ ! -f config/credentials.env ]]; then
+  cp config/credentials.env.example config/credentials.env
+  chmod 600 config/credentials.env
+  echo "Created config/credentials.env. Put Spot's username and password in it."
 fi
 
 echo "Bootstrap complete."

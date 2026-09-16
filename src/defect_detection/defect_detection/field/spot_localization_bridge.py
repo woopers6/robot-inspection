@@ -104,7 +104,7 @@ class SpotLocalizationBridge(Node):
         if not username or not password:
             raise RuntimeError(
                 'Spot credentials are not configured. Set SPOT_USERNAME and '
-                'SPOT_PASSWORD in config/field.env or BOSDYN_CLIENT_USERNAME/'
+                'SPOT_PASSWORD in config/credentials.env or BOSDYN_CLIENT_USERNAME/'
                 'BOSDYN_CLIENT_PASSWORD in the environment.'
             )
 

@@ -16,19 +16,17 @@
 set -euo pipefail
 
 WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FIELD_CONFIG="${FIELD_CONFIG:-${WORKSPACE_ROOT}/config/field.env}"
 
-# The pipeline runs on the domain field.env names, and a shell that has
+# The pipeline runs on the domain the config names, and a shell that has
 # not been told about it lands on domain 0 and sees an empty graph - the
 # topics look absent when they are simply somewhere else. Read the domain
 # out of the file rather than sourcing it, which would also drag Spot's
 # credentials into an interactive shell.
-if [[ -f "${FIELD_CONFIG}" ]]; then
-  domain="$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?ROS_DOMAIN_ID=([0-9]+).*/\2/p' \
-              "${FIELD_CONFIG}" | tail -1)"
-  if [[ -n "${domain}" ]]; then
-    export ROS_DOMAIN_ID="${domain}"
-  fi
+# shellcheck source=scripts/field_config.sh
+source "${WORKSPACE_ROOT}/scripts/field_config.sh"
+domain="$(field_config_value ROS_DOMAIN_ID)"
+if [[ "${domain}" =~ ^[0-9]+$ ]]; then
+  export ROS_DOMAIN_ID="${domain}"
 fi
 
 set +u

@@ -315,7 +315,7 @@ class SpotDepthCloud(Node):
         if not username or not password:
             raise RuntimeError(
                 'Spot credentials are not configured. Set SPOT_USERNAME and '
-                'SPOT_PASSWORD in config/field.env, or register the Jetson '
+                'SPOT_PASSWORD in config/credentials.env, or register the Jetson '
                 'as a payload and set SPOT_PAYLOAD_GUID/SPOT_PAYLOAD_SECRET.'
             )
         robot.authenticate(username, password)

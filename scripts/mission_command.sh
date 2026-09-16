@@ -11,18 +11,16 @@
 set -euo pipefail
 
 WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-FIELD_CONFIG="${FIELD_CONFIG:-${WORKSPACE_ROOT}/config/field.env}"
 
-# The mission runs on the domain field.env names. A shell that has not been
+# The mission runs on the domain the config names. A shell that has not been
 # told lands on domain 0 and publishes into an empty graph: the command
 # "succeeds" and nothing happens. Read only the domain, so Spot's
 # credentials are not pulled into this environment.
-if [[ -f "${FIELD_CONFIG}" ]]; then
-  domain="$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?ROS_DOMAIN_ID=([0-9]+).*/\2/p' \
-              "${FIELD_CONFIG}" | tail -1)"
-  if [[ -n "${domain}" ]]; then
-    export ROS_DOMAIN_ID="${domain}"
-  fi
+# shellcheck source=scripts/field_config.sh
+source "${WORKSPACE_ROOT}/scripts/field_config.sh"
+domain="$(field_config_value ROS_DOMAIN_ID)"
+if [[ "${domain}" =~ ^[0-9]+$ ]]; then
+  export ROS_DOMAIN_ID="${domain}"
 fi
 
 set +u

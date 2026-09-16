@@ -16,8 +16,8 @@ usage() {
   echo "  bench     Reduced bringup: no map, no planners, no mission. For"
   echo "            checking the robot link and the operator console."
   echo
-  echo "Motion stays off until ROBOT_GOAL_BRIDGE=true in config/field.env,"
-  echo "and test mode keeps it off whatever config/field.env says."
+  echo "Motion stays off until ROBOT_GOAL_BRIDGE=true in config/site.env,"
+  echo "and test mode keeps it off whatever the config says."
   exit 2
 }
 
@@ -36,41 +36,12 @@ done
 
 WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export WORKSPACE_ROOT
-export FIELD_CONFIG="${FIELD_CONFIG:-${WORKSPACE_ROOT}/config/field.env}"
-
-if [[ -f "${FIELD_CONFIG}" ]]; then
-  # field.env supplies defaults, not overrides. Sourcing it with `set -a`
-  # exports every key in it, which would silently clobber anything the
-  # caller put on the command line - and the caller is often the Windows
-  # console app passing OPERATOR_CONSOLE_URL for the machine it is actually
-  # running on. Remember the caller's values for the file's own keys and
-  # put them back afterwards, so the command line always wins.
-  CALLER_ENV=()
-  while IFS= read -r key; do
-    [[ -z "${key}" ]] && continue
-    if [[ -n "${!key+set}" ]]; then
-      CALLER_ENV+=("${key}=${!key}")
-    fi
-  done < <(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' \
-             "${FIELD_CONFIG}")
-
-  set -a
-  # shellcheck disable=SC1090
-  source "${FIELD_CONFIG}"
-  set +a
-
-  for kv in ${CALLER_ENV+"${CALLER_ENV[@]}"}; do
-    export "${kv?}"
-    echo "using ${kv%%=*} from the command line, not ${FIELD_CONFIG##*/}"
-  done
-else
-  echo "Missing ${FIELD_CONFIG}"
-  echo "Copy config/field.env.example to config/field.env and edit it."
-  exit 1
-fi
+# shellcheck source=scripts/field_config.sh
+source "${WORKSPACE_ROOT}/scripts/field_config.sh"
+load_field_config || exit 1
 
 # The console used to be named for one scanner vendor. These are the old
-# environment names; a field.env that still uses them keeps working, and
+# environment names; a config that still uses them keeps working, and
 # says so once rather than silently doing nothing.
 declare -A RENAMED=(
   [TRIMBLE_WINDOWS_BRIDGE]=OPERATOR_CONSOLE_BRIDGE
@@ -82,7 +53,7 @@ for old_name in "${!RENAMED[@]}"; do
   new_name="${RENAMED[${old_name}]}"
   if [[ -n "${!old_name:-}" && -z "${!new_name:-}" ]]; then
     export "${new_name}=${!old_name}"
-    echo "NOTE: ${old_name} is now ${new_name}; using it, but rename it in field.env"
+    echo "NOTE: ${old_name} is now ${new_name}; using it, but rename it in config/site.env"
   fi
 done
 
@@ -152,7 +123,7 @@ if [[ "${MODE}" == "mission" || "${MODE}" == "test" ]]; then
   cloud_recorder="${CLOUD_RECORDER:-true}"
 else
   # Bench forces the driving half OFF rather than defaulting it off.
-  # field.env holds the mission's settings, and every value above is a
+  # the config holds the mission's settings, and every value above is a
   # ${VAR:-default}, so without this the config would switch the planners
   # and the mission manager straight back on and a "reduced bringup" would
   # quietly be a mission.
@@ -170,7 +141,7 @@ if [[ "${MODE}" == "test" ]]; then
   # withheld. The goal bridge is forced ON so the goal maths actually runs
   # against Spot's live snapshot, and forced onto the recording backend so
   # what comes out is a journal line rather than a walk. Both are forced,
-  # not defaulted, because field.env holds the mission's settings and would
+  # not defaulted, because the config holds the mission's settings and would
   # otherwise turn a rehearsal back into a real one.
   ROBOT_GOAL_BRIDGE=true
   ROBOT_GOAL_BACKEND=spot_sdk_record
@@ -195,7 +166,7 @@ fi
 
 # Everything below has exactly one default, and it lives in the launch file.
 # An entry here is forwarded only when the operator actually set it in
-# field.env, so a value never exists in two places waiting to disagree.
+# the config, so a value never exists in two places waiting to disagree.
 FORWARD=(
   spot_depth_image_sources spot_depth_min_range_m spot_depth_max_range_m
   spot_depth_publish_rate_hz spot_depth_decimate spot_depth_max_points_per_cloud
@@ -245,7 +216,7 @@ FORWARD=(
 # integer 15, the planner expects a float, and rclpy refuses to start the
 # node at all. The launch file already says which settings are floats - their
 # defaults have a decimal point - so a whole number given for one of those is
-# written as 15.0 before it is forwarded. This covers field.env and anything
+# written as 15.0 before it is forwarded. This covers the config files and anything
 # the console passes on the command line.
 LAUNCH_FILE="${WORKSPACE_ROOT}/src/defect_detection/launch/defect_detection.launch.xml"
 declare -A FLOAT_ARG=()

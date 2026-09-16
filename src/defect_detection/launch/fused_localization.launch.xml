@@ -6,7 +6,7 @@
   Brings up just the localization nodes (no map, planner, or console)
   so the fused estimate and the TF tree can be verified before wiring it
   into a full mission. Once it checks out, enable it in the mission with
-  FUSED_LOCALIZATION=true in config/field.env.
+  FUSED_LOCALIZATION=true in config/site.env.
 
     ros2 launch defect_detection fused_localization.launch.xml \
       spot_ip:=192.168.80.3 navx_mode:=serial navx_serial_port:=/dev/ttyACM0

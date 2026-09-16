@@ -6,14 +6,19 @@ built, parks at each and asks the operator for a laser scan, then walks back
 to where it started.
 
 ```bash
-cp config/field.env.example config/field.env   # set SPOT_IP + credentials
+cp config/credentials.env.example config/credentials.env   # Spot login, once per robot
 ./scripts/run_field.sh mission                 # the field pipeline
 ./scripts/run_field.sh test                    # same, but the robot never moves
 ./scripts/run_field.sh bench                   # reduced bringup, no mapping
 ```
 
+Settings live in `config/site.env`, which is in git: change one, push, and the
+robot picks it up on its next pull. Only the login is local, in
+`config/credentials.env`, and per-robot overrides go in `config/local.env`;
+both are ignored by git, so a pull never has to merge them.
+
 Motion stays off until `ROBOT_GOAL_BRIDGE=true` and
-`ROBOT_GOAL_BACKEND=spot_sdk` are set in `config/field.env`. Before that the
+`ROBOT_GOAL_BACKEND=spot_sdk` are set. Before that the
 stack proposes goals without moving anything. Setup for both machines is in
 **[docs/INSTALL.md](docs/INSTALL.md)**.
 
