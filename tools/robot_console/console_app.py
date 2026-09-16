@@ -1153,14 +1153,21 @@ class RobotConsoleApp:
                 # An elevated prompt can be a different account with a
                 # different C:\Users profile, so a key that works when
                 # you test it by hand is simply absent here.
+                # Two different accounts are involved and the old wording
+                # named only the Windows one, which read as if the app were
+                # logging into the Jetson as the wrong user.
                 self.events.put((
                     'log',
-                    'Exit 255 is ssh itself failing, not the Jetson. This '
-                    f'app is running as Windows user "{getpass.getuser()}" '
-                    f'and looks for a key in {Path.home() / ".ssh"}. Check '
-                    'the key is there, that it is in the Jetson\'s '
-                    'authorized_keys, and that the host key is known '
-                    '(ssh once from a normal terminal to accept it).',
+                    'Exit 255: ssh could not log in to '
+                    f'{self.ssh_target()} (the Jetson never ran anything). '
+                    "ssh's own reason is the JETSON: line just above. "
+                    'Usual causes: the Jetson is not up yet or this PC is not '
+                    'on Spot\'s Wi-Fi ("timed out"), or the key is not accepted '
+                    '("Permission denied"). The key is read from '
+                    f'{Path.home() / ".ssh"}, which belongs to the Windows '
+                    f'account "{getpass.getuser()}" running this app - not the '
+                    'Jetson user. To see the full error, run in PowerShell: '
+                    f'ssh {self.ssh_target()} "echo ok"',
                 ))
         except Exception as error:
             self.events.put(('log', f'Jetson start failed: {error}'))

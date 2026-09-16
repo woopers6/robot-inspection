@@ -117,13 +117,20 @@
        default="/infrastructure/inspection_goal"/>
   <arg name="infrastructure_goal_cooldown_sec" default="2.0"
        description="Seconds between frontier goals. Kept short so the goal keeps sliding ahead of a moving robot; the goal bridge ignores goals that have not moved."/>
-  <arg name="planner_planning_period_sec" default="2.0"/>
+  <arg name="planner_planning_period_sec" default="1.0"/>
+  <arg name="planner_goal_lookahead_m" default="5.0"
+       description="How far along the route to aim the robot. Farther means fewer, smoother goals."/>
+  <arg name="planner_obstacle_clearance_m" default="0.30"
+       description="Routes keep this far from mapped obstacles. 0.30 keeps doors of 0.9 m and wider open; 0.20 admits 0.8 m doors."/>
+  <arg name="planner_block_radius_m" default="0.5"
+       description="Keep-out disc placed ahead of the robot when Spot stops short or it stops making progress (glass, lost cones)."/>
+  <arg name="planner_block_sec" default="180.0"/>
   <arg name="planner_heading_weight" default="1.5"
        description="Preference for frontier cells straight ahead, so the robot sweeps rather than dithers. 0 disables."/>
   <arg name="planner_status_topic" default="/infrastructure/planner_status"/>
   <arg name="exploration_radius_m" default="15.0"
        description="Cap exploration to this radius around the mission start pose."/>
-  <arg name="planner_min_frontier_distance_m" default="2.0"/>
+  <arg name="planner_min_frontier_distance_m" default="3.0"/>
   <arg name="planner_travel_decay_m" default="4.0"
        description="Cost/utility decay: smaller keeps the robot greedy and nearby (faster); larger tolerates longer drives for bigger frontiers."/>
   <arg name="planner_min_frontier_cluster_cells" default="3"/>
@@ -277,7 +284,11 @@
   <arg name="arrival_base_frame" default="body"/>
   <arg name="arrival_position_tolerance_m" default="0.35"/>
   <arg name="arrival_yaw_tolerance_rad" default="0.45"/>
-  <arg name="goal_preempt_distance_m" default="1.0"
+  <arg name="pass_through_radius_m" default="1.0"
+       description="While exploring, a goal this close counts as passed: no stop, no arrival wait. 0 stops at every goal."/>
+  <arg name="spot_obstacle_padding_m" default="0.25"
+       description="Spot's own obstacle avoidance keeps its body this far from what it sees, so it walks around low objects like cones instead of trying to step over them. 0 = Spot default."/>
+  <arg name="goal_preempt_distance_m" default="1.5"
        description="While walking, a new exploration goal this far from the current one replaces it. 0 waits for arrival instead."/>
   <arg name="trajectory_poll_sec" default="0.5"/>
   <arg name="arrival_settle_sec" default="3.0"
@@ -491,6 +502,10 @@
     <param name="planning_period_sec"
            value="$(var planner_planning_period_sec)"/>
     <param name="heading_weight" value="$(var planner_heading_weight)"/>
+    <param name="goal_lookahead_m" value="$(var planner_goal_lookahead_m)"/>
+    <param name="obstacle_clearance_m" value="$(var planner_obstacle_clearance_m)"/>
+    <param name="block_radius_m" value="$(var planner_block_radius_m)"/>
+    <param name="block_sec" value="$(var planner_block_sec)"/>
     <param name="exploration_radius_m" value="$(var exploration_radius_m)"/>
     <param name="min_frontier_distance_m"
            value="$(var planner_min_frontier_distance_m)"/>
@@ -582,6 +597,8 @@
     <param name="return_goal_topic" value="$(var mission_return_goal_topic)"/>
     <param name="mission_state_topic" value="$(var mission_state_topic)"/>
     <param name="goal_preempt_distance_m" value="$(var goal_preempt_distance_m)"/>
+    <param name="spot_obstacle_padding_m" value="$(var spot_obstacle_padding_m)"/>
+    <param name="pass_through_radius_m" value="$(var pass_through_radius_m)"/>
     <param name="trajectory_poll_sec" value="$(var trajectory_poll_sec)"/>
     <param name="arrival_settle_sec" value="$(var arrival_settle_sec)"/>
     <param name="waypoint_arrived_topic" value="$(var waypoint_arrived_topic)"/>
