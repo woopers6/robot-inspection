@@ -99,6 +99,12 @@ class RobotGoalBridge(Node):
         # then Spot's default, and full padding returns after this long
         # without another block.
         self.declare_parameter('padding_recover_sec', 30.0)
+        # When someone takes control on the tablet mid-run, motion pauses
+        # rather than taking the lease straight back - that would fight the
+        # person who just intervened. Every this-many seconds the bridge
+        # asks for the lease again, politely, and resumes once they have
+        # released control.
+        self.declare_parameter('lease_retry_sec', 5.0)
         self.declare_parameter('backend', 'dry_run')
         self.declare_parameter('navigate_action', '/navigate_to_pose')
         self.declare_parameter('spot_command_url', '')
@@ -171,6 +177,9 @@ class RobotGoalBridge(Node):
         ).get_parameter_value().double_value
         self.padding_recover_sec = self.get_parameter(
             'padding_recover_sec'
+        ).get_parameter_value().double_value
+        self.lease_retry_sec = self.get_parameter(
+            'lease_retry_sec'
         ).get_parameter_value().double_value
         status_topic = self.get_parameter(
             'status_topic'
@@ -280,6 +289,9 @@ class RobotGoalBridge(Node):
         # Index into PADDING_TIERS, and when Spot last reported a block.
         self.padding_tier = 0
         self.last_blocked_sec = None
+        # Set when the lease was taken from us mid-run: no forced re-take.
+        self.lease_paused = False
+        self.lease_retry_at = 0.0
         # Whether the active goal is one to walk through rather than stop at.
         self.active_goal_passes = False
         self.goal_subscription = self.create_subscription(
@@ -512,8 +524,14 @@ class RobotGoalBridge(Node):
             self.finish_goal(f'spot http command failed: {error}', arrived=False)
 
     def send_spot_sdk_goal(self, goal):
+        if self.lease_paused and time.monotonic() < self.lease_retry_at:
+            self.finish_goal('paused: operator has control', arrived=False, quiet=True)
+            return
         try:
             self.ensure_spot_connected()
+            if self.lease_paused:
+                self.lease_paused = False
+                self.publish_status('lease is free again; resuming autonomous motion')
             goal_x, goal_y, goal_heading = self.spot_goal_coordinates(goal)
             if self.record_only:
                 self.record_withheld_command(goal, goal_x, goal_y, goal_heading)
@@ -524,7 +542,36 @@ class RobotGoalBridge(Node):
             self.watch_trajectory()
         except Exception as error:
             self.stop_trajectory_watch()
+            still_held = self.lease_paused and 'already claimed' in str(error).lower() \
+                or self.lease_paused and 'held by someone else' in str(error)
+            if self.lease_was_lost(error) or still_held:
+                # Either it was just taken, or a polite retry found the
+                # operator still holding it. Wait and ask again later.
+                self.pause_for_operator(error)
+                return
             self.finish_goal(f'spot sdk command failed: {error}', arrived=False)
+
+    @staticmethod
+    def lease_was_lost(error):
+        text = f'{type(error).__name__} {error}'
+        return 'LeaseUseError' in text or 'lease has not been acquired' in text
+
+    def pause_for_operator(self, error):
+        """Someone took control: stop commanding, release our side, wait."""
+        first = not self.lease_paused
+        self.lease_paused = True
+        self.lease_retry_at = time.monotonic() + self.lease_retry_sec
+        # Shut the keepalive down: it would otherwise retry a lease it no
+        # longer holds every two seconds and fill the log.
+        self.reset_spot_connection()
+        if first:
+            self.publish_status(
+                'Spot\'s lease was taken by another client (usually the tablet): '
+                'autonomous motion is paused and will NOT take it back. Release '
+                'control on the tablet to resume. '
+                f'[{error}]'
+            )
+        self.finish_goal('paused: operator has control', arrived=False, quiet=True)
 
     def spot_goal_coordinates(self, goal):
         """Express the goal as (x, y, heading) in Spot's command frame.
@@ -765,7 +812,7 @@ class RobotGoalBridge(Node):
             )
             if not claimed:
                 raise
-            if not self.spot_force_take_lease:
+            if not self.spot_force_take_lease or self.lease_paused:
                 raise RuntimeError(
                     'Spot\'s lease is held by someone else - normally the '
                     'tablet. Press "Release Control" on the tablet (keep it '

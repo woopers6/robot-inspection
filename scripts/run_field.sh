@@ -192,6 +192,7 @@ FORWARD=(
   trajectory_poll_sec arrival_settle_sec
   planner_obstacle_clearance_m planner_block_radius_m planner_block_sec
   spot_obstacle_padding_m planner_goal_lookahead_m pass_through_radius_m
+  planner_commit_switch_ratio planner_revisit_factor
   scan_leg_timeout_sec scan_settle_sec
   scan_min_shared_landmark_extent_m scan_min_shared_landmark_spread_m scan_min_shared_bearing_sectors
   scan_landmark_sector_count scan_reference_scan_at_start scan_candidate_spacing_m

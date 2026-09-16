@@ -1,4 +1,5 @@
 import math
+import re
 import time
 from collections import deque
 
@@ -156,6 +157,19 @@ class InfrastructurePlanner(Node):
         # that finds nothing, the robot backs out the way it came, this far,
         # and tries again from there. After escape_attempts in a row with no
         # normal plan it reports no frontier, which ends exploration.
+        # Stick with the frontier being walked towards. A different frontier
+        # has to score this many times higher to take over while the current
+        # one is still there to reach. Without it the target flips whenever
+        # the map refreshes and a fragment elsewhere grows a little, and the
+        # robot curls round in circles instead of sweeping.
+        self.declare_parameter('commit_switch_ratio', 2.5)
+        self.declare_parameter('commit_radius_m', 2.0)
+        # Frontier close to ground the robot already walked, more than
+        # revisit_skip_m back along its path, is worth this fraction of its
+        # score. Returning to it is how a sweep turns into a loop.
+        self.declare_parameter('revisit_radius_m', 2.5)
+        self.declare_parameter('revisit_skip_m', 6.0)
+        self.declare_parameter('revisit_factor', 0.3)
         self.declare_parameter('escape_distance_m', 2.0)
         self.declare_parameter('escape_attempts', 3)
         # Give up on a frontier the robot has made no progress towards for
@@ -249,6 +263,21 @@ class InfrastructurePlanner(Node):
         ).get_parameter_value().double_value
         self.escape_distance = self.get_parameter(
             'escape_distance_m'
+        ).get_parameter_value().double_value
+        self.commit_switch_ratio = self.get_parameter(
+            'commit_switch_ratio'
+        ).get_parameter_value().double_value
+        self.commit_radius = self.get_parameter(
+            'commit_radius_m'
+        ).get_parameter_value().double_value
+        self.revisit_radius = self.get_parameter(
+            'revisit_radius_m'
+        ).get_parameter_value().double_value
+        self.revisit_skip = self.get_parameter(
+            'revisit_skip_m'
+        ).get_parameter_value().double_value
+        self.revisit_factor = self.get_parameter(
+            'revisit_factor'
         ).get_parameter_value().double_value
         self.escape_attempts = self.get_parameter(
             'escape_attempts'
@@ -448,6 +477,7 @@ class InfrastructurePlanner(Node):
         own obstacle avoidance is still on underneath.
         """
         momentum = self.momentum(robot)
+        committed = self.frontier_xy
         tiers = (
             ('', None, None, None),
             ('half clearance', self.obstacle_clearance / 2.0, None, None),
@@ -459,7 +489,8 @@ class InfrastructurePlanner(Node):
             best = self.select_frontier(
                 grid, robot[0], robot[1], momentum,
                 clearance=clearance, blocked=blocked,
-                travel_resolution=travel_resolution,
+                travel_resolution=travel_resolution, committed=committed,
+                report=(label == tiers[-1][0]),
             )
             if best is not None:
                 if label != self.relaxation:
@@ -469,6 +500,20 @@ class InfrastructurePlanner(Node):
                         else 'clear of clutter: planning with full clearance'
                     )
                 return best
+        return None
+
+    def old_trail(self):
+        """Trail points more than revisit_skip_m back along the path walked."""
+        trail = getattr(self, 'trail', None)
+        if not trail or getattr(self, 'revisit_factor', 1.0) >= 1.0:
+            return None
+        points = list(trail)
+        walked = 0.0
+        for i in range(len(points) - 1, 0, -1):
+            walked += math.hypot(points[i][0] - points[i - 1][0],
+                                 points[i][1] - points[i - 1][1])
+            if walked >= self.revisit_skip:
+                return points[:i]
         return None
 
     def escape_point(self, grid, robot):
@@ -608,7 +653,8 @@ class InfrastructurePlanner(Node):
         return robot[2]
 
     def select_frontier(self, grid, robot_x, robot_y, momentum=None,
-                        clearance=None, blocked=None, travel_resolution=None):
+                        clearance=None, blocked=None, travel_resolution=None,
+                        committed=None, report=True):
         """Return the world (x, y) of the best frontier to drive to.
 
         Best = highest cost/utility score across every frontier cluster
@@ -696,8 +742,13 @@ class InfrastructurePlanner(Node):
                 )
 
         home_x, home_y = self.home if self.home is not None else (robot_x, robot_y)
+        if committed is None:
+            committed = getattr(self, 'frontier_xy', None)
+        old_trail = self.old_trail()
         best = None
         best_score = -math.inf
+        held = None
+        held_score = -math.inf
         unreachable = 0
         for cluster in cluster_cells(frontier):
             if len(cluster) < self.min_frontier_cluster_cells:
@@ -766,10 +817,29 @@ class InfrastructurePlanner(Node):
                 bearing = np.arctan2(goal_y - robot_y, goal_x - robot_x)
                 alignment = np.cos(bearing - momentum)
                 scores = scores * np.exp(self.heading_weight * (alignment - 1.0))
+            if old_trail is not None and self.revisit_factor < 1.0:
+                near_old = np.zeros(len(scores), dtype=bool)
+                for tx, ty in old_trail:
+                    near_old |= np.hypot(goal_x - tx, goal_y - ty) <= self.revisit_radius
+                scores = np.where(near_old, scores * self.revisit_factor, scores)
             pick = int(np.argmax(scores))
             if scores[pick] > best_score:
                 best_score = float(scores[pick])
                 best = (float(goal_x[pick]), float(goal_y[pick]))
+            if committed is not None:
+                near = np.hypot(goal_x - committed[0], goal_y - committed[1]) <= self.commit_radius
+                if near.any():
+                    kept = int(np.argmax(np.where(near, scores, -np.inf)))
+                    if scores[kept] > held_score:
+                        held_score = float(scores[kept])
+                        held = (float(goal_x[kept]), float(goal_y[kept]))
+        # Keep going the way it was going unless something is clearly better.
+        if (
+            held is not None
+            and best is not None
+            and best_score < getattr(self, 'commit_switch_ratio', 1.0) * held_score
+        ):
+            best = held
         self.frontier_xy = best
         lookahead = getattr(self, 'goal_lookahead', 0.0)
         if best is not None and distances is not None and lookahead > 0.0:
@@ -777,7 +847,7 @@ class InfrastructurePlanner(Node):
                 best, distances, factor, walkable,
                 (robot_x, robot_y), (origin_x, origin_y), resolution, lookahead,
             )
-        if best is None and unreachable:
+        if best is None and unreachable and report:
             self.publish_status(
                 f'{unreachable} frontier cluster(s) have no walkable route '
                 'through mapped free space; the robot needs to map its way '
@@ -855,17 +925,31 @@ class InfrastructurePlanner(Node):
         if moved:
             self.last_logged_goal_xy = (x, y)
         self.publish_status(
-            f'published {reason} goal: x={x:.2f}, y={y:.2f}', log=moved
+            f'published {reason} goal: x={x:.2f}, y={y:.2f}', log=moved, throttle=False
         )
 
-    def publish_status(self, message, log=True):
+    LOG_REPEAT_SEC = 15.0
+
+    def publish_status(self, message, log=True, throttle=True):
         # Always on the topic: the mission manager reads it to tell a map with
         # frontiers left from one without.
         status = String()
         status.data = message
         self.status_publisher.publish(status)
-        if log:
-            self.get_logger().info(message)
+        if not log:
+            return
+        if throttle:
+            # The same situation re-announced every tick, with only the
+            # numbers changing, buries everything else in the log.
+            template = re.sub(r'-?\d+(\.\d+)?', '#', message)
+            now = time.monotonic()
+            last = getattr(self, 'last_logged', None)
+            if last is None:
+                last = self.last_logged = {}
+            if now - last.get(template, -math.inf) < self.LOG_REPEAT_SEC:
+                return
+            last[template] = now
+        self.get_logger().info(message)
 
 
 def main(args=None):

@@ -118,6 +118,10 @@
   <arg name="infrastructure_goal_cooldown_sec" default="2.0"
        description="Seconds between frontier goals. Kept short so the goal keeps sliding ahead of a moving robot; the goal bridge ignores goals that have not moved."/>
   <arg name="planner_planning_period_sec" default="1.0"/>
+  <arg name="planner_commit_switch_ratio" default="2.5"
+       description="How much better another frontier must score to pull the robot off the one it is heading for. Higher = fewer changes of direction."/>
+  <arg name="planner_revisit_factor" default="0.3"
+       description="Score multiplier for frontier near ground already walked. Lower = less looping back."/>
   <arg name="planner_goal_lookahead_m" default="5.0"
        description="How far along the route to aim the robot. Farther means fewer, smoother goals."/>
   <arg name="planner_obstacle_clearance_m" default="0.30"
@@ -503,6 +507,8 @@
            value="$(var planner_planning_period_sec)"/>
     <param name="heading_weight" value="$(var planner_heading_weight)"/>
     <param name="goal_lookahead_m" value="$(var planner_goal_lookahead_m)"/>
+    <param name="commit_switch_ratio" value="$(var planner_commit_switch_ratio)"/>
+    <param name="revisit_factor" value="$(var planner_revisit_factor)"/>
     <param name="obstacle_clearance_m" value="$(var planner_obstacle_clearance_m)"/>
     <param name="block_radius_m" value="$(var planner_block_radius_m)"/>
     <param name="block_sec" value="$(var planner_block_sec)"/>
