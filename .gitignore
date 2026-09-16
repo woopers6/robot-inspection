@@ -17,3 +17,9 @@ htmlcov/
 .claude/
 *~
 .DS_Store
+
+# Per-machine field config. Each robot keeps its own copy (credentials, IPs,
+# site tuning); tracking it made every `git pull` on the Jetson refuse as
+# soon as the file changed upstream, leaving the robot on old code.
+# Start from config/field.env.example.
+/config/field.env
