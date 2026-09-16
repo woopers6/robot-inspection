@@ -43,7 +43,7 @@ class DropoutModel:
     @classmethod
     def randomised(cls, rng):
         """Domain randomisation over the axis that matters.
-
+        small change
         Randomising Gaussian sigma buys robustness to depth precision, which
         a 10 cm occupancy grid throws away. Randomising dropout rate and
         correlation length buys robustness on the axis that moves frontier
