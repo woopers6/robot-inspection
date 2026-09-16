@@ -7,6 +7,7 @@ A session is what the robot saw, on disk, in a form anything can open:
       index.jsonl      one line per frame: time, robot pose, byte range
       points.f32       every frame's points, appended, raw float32
       accumulated.ply  written at the end - open this in CloudCompare
+      test change
 
 Two files rather than one per frame because a mission is thousands of
 frames, and because both are append-only: a session killed with Ctrl-C
