@@ -80,31 +80,6 @@ class RobotGoalBridge(Node):
         self.declare_parameter('mission_state_topic', '/mission/state')
         self.declare_parameter('waypoint_arrived_topic', '/mission/waypoint_arrived')
         self.declare_parameter('status_topic', '/infrastructure/navigation_status')
-        # Told the moment Spot stops short of a goal, so the planner can mark
-        # what is in the way and route around it straight away rather than
-        # waiting to notice the robot has stopped making progress.
-        self.declare_parameter('goal_blocked_topic', '/infrastructure/goal_blocked')
-        # How far Spot's own obstacle avoidance keeps its body from anything it
-        # sees, applied to every walk. Spot's default lets it pass close
-        # enough to try stepping over low objects like cones; this makes it
-        # go around them. 0 leaves Spot's default.
-        self.declare_parameter('spot_obstacle_padding_m', 0.25)
-        # While exploring, a goal is a heading to walk along, not a place to
-        # stop. Once the robot is this close to one it counts as passed: no
-        # stop, no wait to confirm it arrived, and the next goal is taken at
-        # once. Scan stations and the walk home still stop and verify.
-        self.declare_parameter('pass_through_radius_m', 1.0)
-        # In tight clutter Spot refuses walks its padding will not fit. After
-        # it reports being blocked, the next commands use half the padding,
-        # then Spot's default, and full padding returns after this long
-        # without another block.
-        self.declare_parameter('padding_recover_sec', 30.0)
-        # When someone takes control on the tablet mid-run, motion pauses
-        # rather than taking the lease straight back - that would fight the
-        # person who just intervened. Every this-many seconds the bridge
-        # asks for the lease again, politely, and resumes once they have
-        # released control.
-        self.declare_parameter('lease_retry_sec', 5.0)
         self.declare_parameter('backend', 'dry_run')
         self.declare_parameter('navigate_action', '/navigate_to_pose')
         self.declare_parameter('spot_command_url', '')
@@ -135,7 +110,7 @@ class RobotGoalBridge(Node):
         # This is what lets the planner steer a robot that never stops: as the
         # map grows the frontier slides outwards and the robot follows it.
         # 0 restores wait-until-arrived.
-        self.declare_parameter('goal_preempt_distance_m', 1.5)
+        self.declare_parameter('goal_preempt_distance_m', 1.0)
         # How often Spot is asked how the trajectory is going. The walk is
         # watched on a timer rather than blocked on, so goals keep arriving
         # while the robot moves.
@@ -166,21 +141,6 @@ class RobotGoalBridge(Node):
         waypoint_arrived_topic = self.get_parameter(
             'waypoint_arrived_topic'
         ).get_parameter_value().string_value
-        goal_blocked_topic = self.get_parameter(
-            'goal_blocked_topic'
-        ).get_parameter_value().string_value
-        self.spot_obstacle_padding = self.get_parameter(
-            'spot_obstacle_padding_m'
-        ).get_parameter_value().double_value
-        self.pass_through_radius = self.get_parameter(
-            'pass_through_radius_m'
-        ).get_parameter_value().double_value
-        self.padding_recover_sec = self.get_parameter(
-            'padding_recover_sec'
-        ).get_parameter_value().double_value
-        self.lease_retry_sec = self.get_parameter(
-            'lease_retry_sec'
-        ).get_parameter_value().double_value
         status_topic = self.get_parameter(
             'status_topic'
         ).get_parameter_value().string_value
@@ -279,21 +239,6 @@ class RobotGoalBridge(Node):
             10,
         )
         self.status_publisher = self.create_publisher(String, status_topic, 10)
-        self.goal_blocked_publisher = self.create_publisher(
-            String, goal_blocked_topic, 10
-        )
-        # Set once per goal, so a goal reported blocked by Spot is not
-        # reported again when it then fails the arrival check.
-        self.blocked_reported = False
-        self.padding_warned = False
-        # Index into PADDING_TIERS, and when Spot last reported a block.
-        self.padding_tier = 0
-        self.last_blocked_sec = None
-        # Set when the lease was taken from us mid-run: no forced re-take.
-        self.lease_paused = False
-        self.lease_retry_at = 0.0
-        # Whether the active goal is one to walk through rather than stop at.
-        self.active_goal_passes = False
         self.goal_subscription = self.create_subscription(
             PoseStamped,
             goal_topic,
@@ -372,14 +317,13 @@ class RobotGoalBridge(Node):
             # Exploration and scan-station goals, arriving after the mission
             # has turned for home. Walking to one would undo the return.
             return
-        passes = self.mission_state in (None, 'EXPLORING')
         if self.active_goal is not None:
             if not self.should_preempt(goal):
                 return
             self.preempt_active_goal()
-            self.start_goal(goal, replanned=True, passes=passes)
+            self.start_goal(goal, replanned=True)
             return
-        self.start_goal(goal, passes=passes)
+        self.start_goal(goal)
 
     def should_preempt(self, goal):
         if self.goal_preempt_distance <= 0.0:
@@ -421,24 +365,7 @@ class RobotGoalBridge(Node):
             self.preempt_active_goal()
         self.start_goal(goal)
 
-    def report_blocked(self, detail):
-        if self.blocked_reported:
-            return
-        self.blocked_reported = True
-        self.last_blocked_sec = time.monotonic()
-        if self.padding_tier < len(self.PADDING_TIERS) - 1 and self.spot_obstacle_padding > 0.0:
-            self.padding_tier += 1
-            self.publish_status(
-                f'Spot blocked; next walks use {self.current_padding():.2f}m obstacle '
-                'padding so it can fit through tighter gaps'
-            )
-        message = String()
-        message.data = detail
-        self.goal_blocked_publisher.publish(message)
-
-    def start_goal(self, goal, replanned=False, passes=False):
-        self.blocked_reported = False
-        self.active_goal_passes = passes and self.pass_through_radius > 0.0
+    def start_goal(self, goal, replanned=False):
         self.active_goal = goal
         self.active_goal_started_sec = time.monotonic()
         self.arrival_stable_since = None
@@ -524,14 +451,8 @@ class RobotGoalBridge(Node):
             self.finish_goal(f'spot http command failed: {error}', arrived=False)
 
     def send_spot_sdk_goal(self, goal):
-        if self.lease_paused and time.monotonic() < self.lease_retry_at:
-            self.finish_goal('paused: operator has control', arrived=False, quiet=True)
-            return
         try:
             self.ensure_spot_connected()
-            if self.lease_paused:
-                self.lease_paused = False
-                self.publish_status('lease is free again; resuming autonomous motion')
             goal_x, goal_y, goal_heading = self.spot_goal_coordinates(goal)
             if self.record_only:
                 self.record_withheld_command(goal, goal_x, goal_y, goal_heading)
@@ -542,36 +463,7 @@ class RobotGoalBridge(Node):
             self.watch_trajectory()
         except Exception as error:
             self.stop_trajectory_watch()
-            still_held = self.lease_paused and 'already claimed' in str(error).lower() \
-                or self.lease_paused and 'held by someone else' in str(error)
-            if self.lease_was_lost(error) or still_held:
-                # Either it was just taken, or a polite retry found the
-                # operator still holding it. Wait and ask again later.
-                self.pause_for_operator(error)
-                return
             self.finish_goal(f'spot sdk command failed: {error}', arrived=False)
-
-    @staticmethod
-    def lease_was_lost(error):
-        text = f'{type(error).__name__} {error}'
-        return 'LeaseUseError' in text or 'lease has not been acquired' in text
-
-    def pause_for_operator(self, error):
-        """Someone took control: stop commanding, release our side, wait."""
-        first = not self.lease_paused
-        self.lease_paused = True
-        self.lease_retry_at = time.monotonic() + self.lease_retry_sec
-        # Shut the keepalive down: it would otherwise retry a lease it no
-        # longer holds every two seconds and fill the log.
-        self.reset_spot_connection()
-        if first:
-            self.publish_status(
-                'Spot\'s lease was taken by another client (usually the tablet): '
-                'autonomous motion is paused and will NOT take it back. Release '
-                'control on the tablet to resume. '
-                f'[{error}]'
-            )
-        self.finish_goal('paused: operator has control', arrived=False, quiet=True)
 
     def spot_goal_coordinates(self, goal):
         """Express the goal as (x, y, heading) in Spot's command frame.
@@ -695,7 +587,6 @@ class RobotGoalBridge(Node):
             goal_y=goal_y,
             goal_heading=goal_heading,
             frame_name=self.spot_command_frame,
-            **self.mobility_params(),
         )
         end_time = time.time() + self.spot_goal_duration
         command_id = self.spot_command_client.robot_command(
@@ -708,45 +599,6 @@ class RobotGoalBridge(Node):
             f'x={goal_x:.2f}, y={goal_y:.2f}, yaw={goal_heading:.2f}'
         )
         return command_id
-
-    PADDING_TIERS = (1.0, 0.5, 0.0)
-
-    def current_padding(self):
-        if (
-            self.padding_tier
-            and self.last_blocked_sec is not None
-            and time.monotonic() - self.last_blocked_sec >= self.padding_recover_sec
-        ):
-            self.padding_tier = 0
-            self.publish_status(
-                f'no blocks for {self.padding_recover_sec:.0f}s; back to '
-                f'{self.spot_obstacle_padding:.2f}m obstacle padding'
-            )
-        return self.spot_obstacle_padding * self.PADDING_TIERS[self.padding_tier]
-
-    def mobility_params(self):
-        """Spot's obstacle padding, as builder keyword arguments.
-
-        Built defensively: an SDK without these fields should still walk,
-        just with Spot's default padding, and say so once.
-        """
-        padding = self.current_padding()
-        if padding <= 0.0:
-            return {}
-        try:
-            from bosdyn.api.spot import robot_command_pb2 as spot_command_pb2
-            obstacles = spot_command_pb2.ObstacleParams(
-                obstacle_avoidance_padding=padding,
-            )
-            return {'params': spot_command_pb2.MobilityParams(obstacle_params=obstacles)}
-        except Exception as error:
-            if not self.padding_warned:
-                self.padding_warned = True
-                self.get_logger().warning(
-                    f'could not set Spot obstacle padding ({error}); '
-                    'walking with Spot\'s default'
-                )
-            return {}
 
     def ensure_spot_connected(self):
         """Connect, and leave nothing half-built behind if it fails.
@@ -812,7 +664,7 @@ class RobotGoalBridge(Node):
             )
             if not claimed:
                 raise
-            if not self.spot_force_take_lease or self.lease_paused:
+            if not self.spot_force_take_lease:
                 raise RuntimeError(
                     'Spot\'s lease is held by someone else - normally the '
                     'tablet. Press "Release Control" on the tablet (keep it '
@@ -957,12 +809,6 @@ class RobotGoalBridge(Node):
             self.trajectory_status = summary
             self.publish_status(f'trajectory: {summary}')
 
-        if self.active_goal_passes and self.goal_passed():
-            # Walked past it: free up for the next goal without stopping.
-            self.stop_trajectory_watch()
-            self.finish_goal('passed exploration goal', arrived=False, quiet=True)
-            return
-
         status = status or ''
         finished = (
             'STOPPED' in status
@@ -978,20 +824,6 @@ class RobotGoalBridge(Node):
             return
         self.stop_trajectory_watch()
         detail = f'trajectory finished ({summary})' if finished else 'trajectory timed out'
-        if 'BLOCKED' in (final or ''):
-            self.report_blocked(detail)
-        if self.active_goal_passes:
-            # No standing still to prove it arrived: a stop near the goal is a
-            # pass, a stop far from it is Spot giving up.
-            error = self.arrival_error(self.active_goal)
-            if error is not None and error[0] > self.pass_through_radius:
-                self.last_arrival_error = error
-                detail = self.stopped_short_detail()
-                self.report_blocked(detail)
-                self.finish_goal(detail, arrived=False)
-            else:
-                self.finish_goal('passed exploration goal', arrived=False, quiet=True)
-            return
         if self.arrival_check_source != 'tf':
             self.finish_goal(detail)
             return
@@ -1000,10 +832,6 @@ class RobotGoalBridge(Node):
             self.arrival_settle, self.arrival_stable_sec + 0.5
         )
         self.confirm_arrival_or_finish(detail)
-
-    def goal_passed(self):
-        error = self.arrival_error(self.active_goal)
-        return error is not None and error[0] <= self.pass_through_radius
 
     def trajectory_feedback(self, command_id):
         """Spot's own view of the walk, by enum name so any SDK version reads.
@@ -1143,9 +971,7 @@ class RobotGoalBridge(Node):
         if self.arrival_deadline is not None:
             if time.monotonic() >= self.arrival_deadline:
                 self.cancel_arrival_timer()
-                detail = self.stopped_short_detail()
-                self.report_blocked(detail)
-                self.finish_goal(detail, arrived=False)
+                self.finish_goal(self.stopped_short_detail(), arrived=False)
                 return
         elif (
             self.active_goal_started_sec is not None
@@ -1224,15 +1050,8 @@ class RobotGoalBridge(Node):
             self.arrival_timer.cancel()
             self.arrival_timer = None
 
-    def finish_goal(self, detail, arrived=True, quiet=False):
-        # Passing an exploration goal happens every few metres; logging each
-        # one would bury everything else.
-        if quiet:
-            status = String()
-            status.data = detail
-            self.status_publisher.publish(status)
-        else:
-            self.publish_status(detail)
+    def finish_goal(self, detail, arrived=True):
+        self.publish_status(detail)
         if arrived:
             message = String()
             message.data = detail

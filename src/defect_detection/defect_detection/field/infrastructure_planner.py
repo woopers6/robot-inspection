@@ -1,5 +1,4 @@
 import math
-import re
 import time
 from collections import deque
 
@@ -13,10 +12,8 @@ from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from defect_detection.field.grid_utils import (
-    inflate,
-    line_is_clear,
     lookup_travel_distances,
-    route_cells,
+    route_point,
     travel_distance_field,
 )
 
@@ -146,54 +143,14 @@ class InfrastructurePlanner(Node):
         # something; given only that endpoint, Spot walks straight at it and
         # stops against the corner in between. Re-sent every tick, the point
         # slides along the route ahead of the robot. 0 sends the frontier.
-        self.declare_parameter('goal_lookahead_m', 5.0)
-        # Replan as soon as the robot is this close to the point it was sent
-        # to, instead of waiting out goal_cooldown_sec. The next point is
-        # then already on its way before Spot slows down for the last one.
-        self.declare_parameter('advance_distance_m', 2.5)
-        # When nothing is reachable with full clearance - the robot is among
-        # too many obstacles - planning is retried with less clearance, a
-        # finer route grid, and finally without the keep-out spots. If even
-        # that finds nothing, the robot backs out the way it came, this far,
-        # and tries again from there. After escape_attempts in a row with no
-        # normal plan it reports no frontier, which ends exploration.
-        # Stick with the frontier being walked towards. A different frontier
-        # has to score this many times higher to take over while the current
-        # one is still there to reach. Without it the target flips whenever
-        # the map refreshes and a fragment elsewhere grows a little, and the
-        # robot curls round in circles instead of sweeping.
-        self.declare_parameter('commit_switch_ratio', 2.5)
-        self.declare_parameter('commit_radius_m', 2.0)
-        # Frontier close to ground the robot already walked, more than
-        # revisit_skip_m back along its path, is worth this fraction of its
-        # score. Returning to it is how a sweep turns into a loop.
-        self.declare_parameter('revisit_radius_m', 2.5)
-        self.declare_parameter('revisit_skip_m', 6.0)
-        self.declare_parameter('revisit_factor', 0.3)
-        self.declare_parameter('escape_distance_m', 2.0)
-        self.declare_parameter('escape_attempts', 3)
+        self.declare_parameter('goal_lookahead_m', 3.0)
         # Give up on a frontier the robot has made no progress towards for
         # this long - it is behind glass, a drop, something the map has not
         # caught - and keep away from it for a while. Without this, heading
         # persistence picks the same unreachable goal forever.
-        self.declare_parameter('stuck_sec', 8.0)
+        self.declare_parameter('stuck_sec', 10.0)
         self.declare_parameter('avoid_radius_m', 2.0)
         self.declare_parameter('avoid_sec', 45.0)
-        # Keep routes this far from anything the map marks occupied - about
-        # half Spot's body width. Without it a route could run one cell from a
-        # cone, and the robot walking it would be on top of the cone. At the
-        # 10 cm map resolution 0.30 keeps doorways of 0.9 m and wider open;
-        # 0.20 lets 0.8 m doors through, passing correspondingly closer.
-        self.declare_parameter('obstacle_clearance_m', 0.30)
-        # When the robot makes no progress it is usually up against something
-        # the map does not show: glass, a retroreflective object the cameras
-        # lost, a cone Spot will not step past. Mark a keep-out disc just
-        # ahead of it, in the direction it was trying to go, so the next
-        # route goes around instead of straight back into it.
-        self.declare_parameter('block_ahead_m', 0.8)
-        self.declare_parameter('block_radius_m', 0.5)
-        self.declare_parameter('block_sec', 180.0)
-        self.declare_parameter('goal_blocked_topic', '/infrastructure/goal_blocked')
         # Measure the distance to a frontier as a walk through *observed*
         # free space rather than as a straight line, and refuse frontiers
         # further than max_goal_travel_m away (0 disables the cap).
@@ -258,30 +215,6 @@ class InfrastructurePlanner(Node):
         self.goal_lookahead = self.get_parameter(
             'goal_lookahead_m'
         ).get_parameter_value().double_value
-        self.advance_distance = self.get_parameter(
-            'advance_distance_m'
-        ).get_parameter_value().double_value
-        self.escape_distance = self.get_parameter(
-            'escape_distance_m'
-        ).get_parameter_value().double_value
-        self.commit_switch_ratio = self.get_parameter(
-            'commit_switch_ratio'
-        ).get_parameter_value().double_value
-        self.commit_radius = self.get_parameter(
-            'commit_radius_m'
-        ).get_parameter_value().double_value
-        self.revisit_radius = self.get_parameter(
-            'revisit_radius_m'
-        ).get_parameter_value().double_value
-        self.revisit_skip = self.get_parameter(
-            'revisit_skip_m'
-        ).get_parameter_value().double_value
-        self.revisit_factor = self.get_parameter(
-            'revisit_factor'
-        ).get_parameter_value().double_value
-        self.escape_attempts = self.get_parameter(
-            'escape_attempts'
-        ).get_parameter_value().integer_value
         self.stuck_sec = self.get_parameter(
             'stuck_sec'
         ).get_parameter_value().double_value
@@ -290,18 +223,6 @@ class InfrastructurePlanner(Node):
         ).get_parameter_value().double_value
         self.avoid_sec = self.get_parameter(
             'avoid_sec'
-        ).get_parameter_value().double_value
-        self.obstacle_clearance = self.get_parameter(
-            'obstacle_clearance_m'
-        ).get_parameter_value().double_value
-        self.block_ahead = self.get_parameter(
-            'block_ahead_m'
-        ).get_parameter_value().double_value
-        self.block_radius = self.get_parameter(
-            'block_radius_m'
-        ).get_parameter_value().double_value
-        self.block_sec = self.get_parameter(
-            'block_sec'
         ).get_parameter_value().double_value
         self.use_travel_distance = self.get_parameter(
             'use_travel_distance'
@@ -332,12 +253,6 @@ class InfrastructurePlanner(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.goal_publisher = self.create_publisher(PoseStamped, goal_topic, 10)
         self.status_publisher = self.create_publisher(String, status_topic, 10)
-        self.create_subscription(
-            String,
-            self.get_parameter('goal_blocked_topic').get_parameter_value().string_value,
-            self.goal_blocked_callback,
-            10,
-        )
         self.map_subscription = self.create_subscription(
             OccupancyGrid,
             map_topic,
@@ -357,14 +272,6 @@ class InfrastructurePlanner(Node):
         self.frontier_xy = None
         self.progress_anchor = None
         self.avoided = []
-        # Keep-out discs from getting stuck: (x, y, until).
-        self.blocked = []
-        # Where the robot has recently been, newest last - known walkable
-        # ground to back out along when it is boxed in.
-        self.trail = deque(maxlen=80)
-        self.escapes_in_a_row = 0
-        self.relaxation = ''
-        self.frontier_remaining = False
         # The mission start pose, latched the first time the robot is
         # localized; the exploration radius is measured from here.
         self.home = None
@@ -410,16 +317,10 @@ class InfrastructurePlanner(Node):
             self.progress_anchor = None
             return
         now = time.monotonic()
+        if now - self.last_goal_time < self.goal_cooldown:
+            return
         robot = self.robot_position()
         if robot is None:
-            return
-        self.remember_trail(robot)
-        near_goal = (
-            self.last_goal_xy is not None
-            and math.hypot(self.last_goal_xy[0] - robot[0],
-                           self.last_goal_xy[1] - robot[1]) <= self.advance_distance
-        )
-        if not near_goal and now - self.last_goal_time < self.goal_cooldown:
             return
         self.check_progress(robot, now)
         if self.home is None:
@@ -432,121 +333,14 @@ class InfrastructurePlanner(Node):
         if self.latest_map is None:
             self.publish_status('waiting for the occupancy map')
             return
-        frontier = self.select_with_fallbacks(self.latest_map, robot)
+        frontier = self.select_frontier(
+            self.latest_map, robot[0], robot[1], self.momentum(robot)
+        )
         if frontier is None:
-            if not self.frontier_remaining:
-                self.escapes_in_a_row = 0
-                self.publish_status('no frontier found')
-                return
-            if self.escapes_in_a_row >= self.escape_attempts:
-                self.publish_status(
-                    f'no frontier found: frontier remains but none reachable after '
-                    f'{self.escapes_in_a_row} attempts to back out of clutter'
-                )
-                return
-            escape = self.escape_point(self.latest_map, robot)
-            if escape is None:
-                self.publish_status('no frontier found: boxed in, nowhere to back out to')
-                return
-            self.escapes_in_a_row += 1
-            self.publish_status(
-                'no reachable frontier from here even with relaxed clearance; '
-                f'backing out to x={escape[0]:.2f}, y={escape[1]:.2f} '
-                f'(attempt {self.escapes_in_a_row} of {self.escape_attempts})'
-            )
-            # Nothing ahead is reachable, so heading persistence would only
-            # point back into the clutter.
-            self.frontier_xy = None
-            goal = self.make_frontier_goal(self.latest_map, escape, robot)
-            self.publish_goal(goal, 'escape')
+            self.publish_status('no frontier found')
             return
-        self.escapes_in_a_row = 0
         goal = self.make_frontier_goal(self.latest_map, frontier, robot)
         self.publish_goal(goal, 'map frontier')
-
-    def remember_trail(self, robot):
-        if not self.trail or math.hypot(robot[0] - self.trail[-1][0],
-                                        robot[1] - self.trail[-1][1]) >= 0.5:
-            self.trail.append((robot[0], robot[1]))
-
-    def select_with_fallbacks(self, grid, robot):
-        """Plan normally; among too many obstacles, plan with less caution.
-
-        Each step down trades margin for the chance of getting anywhere. The
-        robot is still only sent to walkable, mapped-free ground, and Spot's
-        own obstacle avoidance is still on underneath.
-        """
-        momentum = self.momentum(robot)
-        committed = self.frontier_xy
-        tiers = (
-            ('', None, None, None),
-            ('half clearance', self.obstacle_clearance / 2.0, None, None),
-            ('no clearance on a fine route grid', 0.0, None, grid.info.resolution),
-            ('ignoring keep-out spots', 0.0, [], grid.info.resolution),
-        )
-        self.frontier_remaining = False
-        for label, clearance, blocked, travel_resolution in tiers:
-            best = self.select_frontier(
-                grid, robot[0], robot[1], momentum,
-                clearance=clearance, blocked=blocked,
-                travel_resolution=travel_resolution, committed=committed,
-                report=(label == tiers[-1][0]),
-            )
-            if best is not None:
-                if label != self.relaxation:
-                    self.relaxation = label
-                    self.publish_status(
-                        f'cluttered: planning with {label}' if label
-                        else 'clear of clutter: planning with full clearance'
-                    )
-                return best
-        return None
-
-    def old_trail(self):
-        """Trail points more than revisit_skip_m back along the path walked."""
-        trail = getattr(self, 'trail', None)
-        if not trail or getattr(self, 'revisit_factor', 1.0) >= 1.0:
-            return None
-        points = list(trail)
-        walked = 0.0
-        for i in range(len(points) - 1, 0, -1):
-            walked += math.hypot(points[i][0] - points[i - 1][0],
-                                 points[i][1] - points[i - 1][1])
-            if walked >= self.revisit_skip:
-                return points[:i]
-        return None
-
-    def escape_point(self, grid, robot):
-        """Somewhere the robot has already stood, a little way back.
-
-        Ground it has walked on is the one thing known to be walkable when
-        the map says nothing is reachable. Newest first, so it retreats no
-        further than it needs to.
-        """
-        width, height = grid.info.width, grid.info.height
-        resolution = grid.info.resolution
-        origin_x = grid.info.origin.position.x
-        origin_y = grid.info.origin.position.y
-        data = np.asarray(grid.data, dtype=np.int16).reshape((height, width))
-        fallback = None
-        for x, y in reversed(self.trail):
-            if math.hypot(x - robot[0], y - robot[1]) < self.escape_distance:
-                continue
-            col = math.floor((x - origin_x) / resolution)
-            row = math.floor((y - origin_y) / resolution)
-            if 0 <= row < height and 0 <= col < width and data[row, col] != OCCUPIED:
-                return x, y
-            fallback = fallback or (x, y)
-        if fallback is not None:
-            return fallback
-        # No trail yet: straight back the way it is facing.
-        back = (robot[0] - self.escape_distance * math.cos(robot[2]),
-                robot[1] - self.escape_distance * math.sin(robot[2]))
-        col = math.floor((back[0] - origin_x) / resolution)
-        row = math.floor((back[1] - origin_y) / resolution)
-        if 0 <= row < height and 0 <= col < width and data[row, col] == FREE:
-            return back
-        return None
 
     def robot_position(self):
         try:
@@ -571,7 +365,6 @@ class InfrastructurePlanner(Node):
 
     def check_progress(self, robot, now):
         self.avoided = [a for a in self.avoided if a[2] > now]
-        self.blocked = [b for b in self.blocked if b[2] > now]
         anchor = self.progress_anchor
         if anchor is None or math.hypot(robot[0] - anchor[0], robot[1] - anchor[1]) >= 0.5:
             self.progress_anchor = (robot[0], robot[1], now)
@@ -584,56 +377,14 @@ class InfrastructurePlanner(Node):
             return
         x, y = self.frontier_xy
         self.avoided.append((x, y, now + self.avoid_sec))
-        blocked = self.block_in_front(robot, now)
         self.publish_status(
             f'no progress towards the frontier at x={x:.2f}, y={y:.2f} for '
             f'{self.stuck_sec:.0f}s; avoiding it for {self.avoid_sec:.0f}s'
-            + (
-                f' and keeping {self.block_radius:.1f}m clear of '
-                f'x={blocked[0]:.2f}, y={blocked[1]:.2f} for {self.block_sec:.0f}s'
-                if blocked else ''
-            )
         )
         # Drop the momentum that kept pointing at it.
         self.frontier_xy = None
         self.last_goal_xy = None
         self.progress_anchor = (robot[0], robot[1], now)
-
-    def goal_blocked_callback(self, message):
-        """Spot stopped short: mark what is ahead now, not in stuck_sec."""
-        if not self.enabled or not self.allow_exploration:
-            return
-        robot = self.robot_position()
-        if robot is None:
-            return
-        now = time.monotonic()
-        blocked = self.block_in_front(robot, now)
-        if blocked is None:
-            return
-        # Fresh progress window, and replan straight away around the block.
-        self.progress_anchor = (robot[0], robot[1], now)
-        self.last_goal_time = 0.0
-        self.publish_status(
-            f'Spot stopped short ({message.data}); keeping '
-            f'{self.block_radius:.1f}m clear of x={blocked[0]:.2f}, '
-            f'y={blocked[1]:.2f} for {self.block_sec:.0f}s'
-        )
-
-    def block_in_front(self, robot, now):
-        """Put a keep-out disc where the robot was trying to walk."""
-        if self.block_sec <= 0.0 or self.block_radius <= 0.0:
-            return None
-        target = self.last_goal_xy
-        if target is not None and math.hypot(target[0] - robot[0], target[1] - robot[1]) > 0.1:
-            heading = math.atan2(target[1] - robot[1], target[0] - robot[0])
-            ahead = min(self.block_ahead,
-                        math.hypot(target[0] - robot[0], target[1] - robot[1]))
-        else:
-            heading, ahead = robot[2], self.block_ahead
-        x = robot[0] + ahead * math.cos(heading)
-        y = robot[1] + ahead * math.sin(heading)
-        self.blocked.append((x, y, now + self.block_sec))
-        return x, y
 
     def momentum(self, robot):
         """The direction the robot is travelling in, for heading_weight.
@@ -652,9 +403,7 @@ class InfrastructurePlanner(Node):
                 return math.atan2(dy, dx)
         return robot[2]
 
-    def select_frontier(self, grid, robot_x, robot_y, momentum=None,
-                        clearance=None, blocked=None, travel_resolution=None,
-                        committed=None, report=True):
+    def select_frontier(self, grid, robot_x, robot_y, momentum=None):
         """Return the world (x, y) of the best frontier to drive to.
 
         Best = highest cost/utility score across every frontier cluster
@@ -675,35 +424,6 @@ class InfrastructurePlanner(Node):
 
         data = np.asarray(grid.data, dtype=np.int16).reshape((height, width))
         frontier = (data == FREE) & unknown_adjacent(data == UNKNOWN)
-
-        # Where the robot may actually walk: free, and not within a body's
-        # clearance of anything occupied or of a spot it got stuck at.
-        obstacles = data == OCCUPIED
-        if blocked is None:
-            blocked = getattr(self, 'blocked', None)
-        if blocked:
-            ys, xs = np.mgrid[0:height, 0:width]
-            cell_wx = origin_x + (xs + 0.5) * resolution
-            cell_wy = origin_y + (ys + 0.5) * resolution
-            for bx, by, _ in blocked:
-                obstacles |= np.hypot(cell_wx - bx, cell_wy - by) <= self.block_radius
-        if clearance is None:
-            clearance = getattr(self, 'obstacle_clearance', 0.0)
-        if travel_resolution is None:
-            travel_resolution = self.travel_grid_resolution
-        keep_out = inflate(obstacles, math.ceil(clearance / resolution)) if clearance > 0.0 \
-            else obstacles
-        walkable = (data == FREE) & ~keep_out
-        if frontier.any() and self.exploration_radius > 0.0:
-            home = self.home if self.home is not None else (robot_x, robot_y)
-            rows, cols = np.nonzero(frontier)
-            within = np.hypot(origin_x + (cols + 0.5) * resolution - home[0],
-                              origin_y + (rows + 0.5) * resolution - home[1])
-            if (within <= self.exploration_radius).any():
-                self.frontier_remaining = True
-        elif frontier.any():
-            self.frontier_remaining = True
-        frontier &= ~keep_out
         if not frontier.any():
             return None
 
@@ -728,11 +448,11 @@ class InfrastructurePlanner(Node):
                 else:
                     horizon = math.inf
                 distances, factor = travel_distance_field(
-                    walkable,
+                    data == FREE,
                     robot_cell,
                     resolution,
                     horizon,
-                    travel_resolution,
+                    self.travel_grid_resolution,
                 )
             if distances is None:
                 self.publish_status(
@@ -742,13 +462,8 @@ class InfrastructurePlanner(Node):
                 )
 
         home_x, home_y = self.home if self.home is not None else (robot_x, robot_y)
-        if committed is None:
-            committed = getattr(self, 'frontier_xy', None)
-        old_trail = self.old_trail()
         best = None
         best_score = -math.inf
-        held = None
-        held_score = -math.inf
         unreachable = 0
         for cluster in cluster_cells(frontier):
             if len(cluster) < self.min_frontier_cluster_cells:
@@ -817,84 +532,31 @@ class InfrastructurePlanner(Node):
                 bearing = np.arctan2(goal_y - robot_y, goal_x - robot_x)
                 alignment = np.cos(bearing - momentum)
                 scores = scores * np.exp(self.heading_weight * (alignment - 1.0))
-            if old_trail is not None and self.revisit_factor < 1.0:
-                near_old = np.zeros(len(scores), dtype=bool)
-                for tx, ty in old_trail:
-                    near_old |= np.hypot(goal_x - tx, goal_y - ty) <= self.revisit_radius
-                scores = np.where(near_old, scores * self.revisit_factor, scores)
             pick = int(np.argmax(scores))
             if scores[pick] > best_score:
                 best_score = float(scores[pick])
                 best = (float(goal_x[pick]), float(goal_y[pick]))
-            if committed is not None:
-                near = np.hypot(goal_x - committed[0], goal_y - committed[1]) <= self.commit_radius
-                if near.any():
-                    kept = int(np.argmax(np.where(near, scores, -np.inf)))
-                    if scores[kept] > held_score:
-                        held_score = float(scores[kept])
-                        held = (float(goal_x[kept]), float(goal_y[kept]))
-        # Keep going the way it was going unless something is clearly better.
-        if (
-            held is not None
-            and best is not None
-            and best_score < getattr(self, 'commit_switch_ratio', 1.0) * held_score
-        ):
-            best = held
         self.frontier_xy = best
         lookahead = getattr(self, 'goal_lookahead', 0.0)
         if best is not None and distances is not None and lookahead > 0.0:
-            best = self.aim_point(
-                best, distances, factor, walkable,
-                (robot_x, robot_y), (origin_x, origin_y), resolution, lookahead,
+            cell = (
+                math.floor((best[1] - origin_y) / resolution) // factor,
+                math.floor((best[0] - origin_x) / resolution) // factor,
             )
-        if best is None and unreachable and report:
+            point = route_point(distances, cell, lookahead)
+            if point is not None:
+                # Centre of that coarse block, back in world coordinates.
+                best = (
+                    origin_x + (point[1] * factor + factor / 2.0) * resolution,
+                    origin_y + (point[0] * factor + factor / 2.0) * resolution,
+                )
+        if best is None and unreachable:
             self.publish_status(
                 f'{unreachable} frontier cluster(s) have no walkable route '
                 'through mapped free space; the robot needs to map its way '
                 'closer before they can be reached'
             )
         return best
-
-    def aim_point(self, frontier, distances, factor, walkable, robot, origin,
-                  resolution, lookahead):
-        """The point to send the robot: along the route, in straight sight.
-
-        The robot walks a straight line to whatever it is sent. A point
-        simply lookahead metres along a route that bends around an obstacle
-        makes that line cut the corner - straight through the cone the route
-        was avoiding. So take the farthest point along the route, within
-        lookahead, that the robot can walk to in a straight line on walkable
-        cells. Re-planned every tick, that point slides round the obstacle
-        with the robot.
-        """
-        origin_x, origin_y = origin
-
-        def fine(x, y):
-            return (math.floor((y - origin_y) / resolution),
-                    math.floor((x - origin_x) / resolution))
-
-        goal_fine = fine(*frontier)
-        path = route_cells(distances, (goal_fine[0] // factor, goal_fine[1] // factor))
-        if not path:
-            return frontier
-        robot_fine = fine(*robot)
-        # The robot may be standing inside an obstacle's clearance margin, so
-        # the first stretch of any line out of it is not held against it.
-        skip = math.ceil((getattr(self, 'obstacle_clearance', 0.0) + resolution) / resolution)
-        chosen = None
-        for row, col in path:
-            if distances[row, col] > lookahead:
-                break
-            cell_fine = (row * factor + factor // 2, col * factor + factor // 2)
-            if line_is_clear(walkable, robot_fine, cell_fine, skip_cells=skip):
-                chosen = (row, col)
-        if chosen is None:
-            chosen = path[min(1, len(path) - 1)]
-        row, col = chosen
-        return (
-            origin_x + (col * factor + factor / 2.0) * resolution,
-            origin_y + (row * factor + factor / 2.0) * resolution,
-        )
 
     def make_frontier_goal(self, grid, frontier, robot):
         x, y = frontier
@@ -925,31 +587,17 @@ class InfrastructurePlanner(Node):
         if moved:
             self.last_logged_goal_xy = (x, y)
         self.publish_status(
-            f'published {reason} goal: x={x:.2f}, y={y:.2f}', log=moved, throttle=False
+            f'published {reason} goal: x={x:.2f}, y={y:.2f}', log=moved
         )
 
-    LOG_REPEAT_SEC = 15.0
-
-    def publish_status(self, message, log=True, throttle=True):
+    def publish_status(self, message, log=True):
         # Always on the topic: the mission manager reads it to tell a map with
         # frontiers left from one without.
         status = String()
         status.data = message
         self.status_publisher.publish(status)
-        if not log:
-            return
-        if throttle:
-            # The same situation re-announced every tick, with only the
-            # numbers changing, buries everything else in the log.
-            template = re.sub(r'-?\d+(\.\d+)?', '#', message)
-            now = time.monotonic()
-            last = getattr(self, 'last_logged', None)
-            if last is None:
-                last = self.last_logged = {}
-            if now - last.get(template, -math.inf) < self.LOG_REPEAT_SEC:
-                return
-            last[template] = now
-        self.get_logger().info(message)
+        if log:
+            self.get_logger().info(message)
 
 
 def main(args=None):
