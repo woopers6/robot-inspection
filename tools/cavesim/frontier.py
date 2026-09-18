@@ -11,6 +11,7 @@ So the seam is the scorer, and it is deliberately narrow:
 
     scores = score(features)      features: (N, F) float32
                                   scores:   (N,)  float32, highest wins
+                                  test
 
 ``heuristic_scores`` is the shipping rule expressed through that seam, so a
 learned scorer and the current planner see byte-identical inputs and the
