@@ -5,6 +5,8 @@ built-in depth cameras, works out the best places to scan from the map it
 built, parks at each and asks the operator for a laser scan, then walks back
 to where it started.
 
+![Spot exploring a warehouse bay, mapping as it walks](docs/spot-demo.gif)
+
 ```bash
 cp config/credentials.env.example config/credentials.env   # Spot login, once per robot
 ./scripts/run_field.sh mission                 # the field pipeline
