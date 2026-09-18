@@ -100,6 +100,11 @@ class InfrastructurePlanner(Node):
     start so the robot sweeps roughly a fixed area and then declares the
     map done, which hands the mission over to the scan phase.
 
+    It also keeps breadcrumbs of where the robot has stood. When it stops
+    making progress twice over - wedged in clutter, against something the
+    depth map never saw - it retraces those breadcrumbs to ground it is
+    known to be able to walk on, and picks a new frontier from there.
+
     Nothing here uses object detection; where the robot goes depends only
     on the shape of the map it has built so far.
     """
@@ -151,6 +156,25 @@ class InfrastructurePlanner(Node):
         self.declare_parameter('stuck_sec', 10.0)
         self.declare_parameter('avoid_radius_m', 2.0)
         self.declare_parameter('avoid_sec', 45.0)
+        # Dropping the frontier it was heading for gets the robot out of most
+        # dead ends: the next tick picks another one and it walks off. When
+        # that does not work either - it is wedged in a corner, against a
+        # kerb, in clutter the map never saw - there is nothing useful ahead
+        # of it in any direction, so retrace the breadcrumbs instead: the
+        # places it has actually stood are known-walkable by definition.
+        # After backtrack_after_strikes bouts of no progress, walk back down
+        # the trail until backtrack_distance_m of it is behind, then pick a
+        # fresh frontier from there. 0 strikes disables the escape.
+        self.declare_parameter('backtrack_after_strikes', 2)
+        self.declare_parameter('backtrack_distance_m', 6.0)
+        self.declare_parameter('trail_spacing_m', 1.0)
+        self.declare_parameter('backtrack_arrival_m', 0.75)
+        # Give up on the escape if the way back is blocked too, rather than
+        # standing there re-sending a goal the robot cannot reach.
+        self.declare_parameter('backtrack_timeout_sec', 40.0)
+        # Forget the strike count once the robot has got this far from where
+        # it was stuck; from there it is exploring normally again.
+        self.declare_parameter('stuck_reset_distance_m', 3.0)
         # Measure the distance to a frontier as a walk through *observed*
         # free space rather than as a straight line, and refuse frontiers
         # further than max_goal_travel_m away (0 disables the cap).
@@ -224,6 +248,24 @@ class InfrastructurePlanner(Node):
         self.avoid_sec = self.get_parameter(
             'avoid_sec'
         ).get_parameter_value().double_value
+        self.backtrack_after_strikes = self.get_parameter(
+            'backtrack_after_strikes'
+        ).get_parameter_value().integer_value
+        self.backtrack_distance = self.get_parameter(
+            'backtrack_distance_m'
+        ).get_parameter_value().double_value
+        self.trail_spacing = self.get_parameter(
+            'trail_spacing_m'
+        ).get_parameter_value().double_value
+        self.backtrack_arrival = self.get_parameter(
+            'backtrack_arrival_m'
+        ).get_parameter_value().double_value
+        self.backtrack_timeout = self.get_parameter(
+            'backtrack_timeout_sec'
+        ).get_parameter_value().double_value
+        self.stuck_reset_distance = self.get_parameter(
+            'stuck_reset_distance_m'
+        ).get_parameter_value().double_value
         self.use_travel_distance = self.get_parameter(
             'use_travel_distance'
         ).get_parameter_value().bool_value
@@ -243,6 +285,8 @@ class InfrastructurePlanner(Node):
             raise ValueError(
                 'travel_grid_resolution_m must be greater than zero'
             )
+        if self.trail_spacing <= 0.0:
+            raise ValueError('trail_spacing_m must be greater than zero')
         if self.max_goal_travel > 0.0 and not self.use_travel_distance:
             raise ValueError(
                 'max_goal_travel_m needs use_travel_distance=true: a straight '
@@ -272,6 +316,16 @@ class InfrastructurePlanner(Node):
         self.frontier_xy = None
         self.progress_anchor = None
         self.avoided = []
+        # Breadcrumbs: ground the robot has stood on, oldest first, and the
+        # escape that walks back along them. The queue holds indices into the
+        # trail rather than points, so arriving at one can drop everything
+        # recorded after it - that stretch led into whatever it is stuck on.
+        self.trail = deque(maxlen=400)
+        self.backtrack_queue = []
+        self.backtrack_started = None
+        # Bouts of no progress since the robot last got clear of one.
+        self.stuck_strikes = 0
+        self.last_strike_xy = None
         # The mission start pose, latched the first time the robot is
         # localized; the exploration radius is measured from here.
         self.home = None
@@ -313,8 +367,12 @@ class InfrastructurePlanner(Node):
     def plan_tick(self):
         if not self.enabled or not self.allow_exploration:
             # Paused for scanning or the walk home. Standing still then is not
-            # being stuck, so progress is measured afresh on resuming.
+            # being stuck, so progress is measured afresh on resuming, and a
+            # half-finished escape is dropped rather than resumed later in a
+            # place the robot has since walked away from.
             self.progress_anchor = None
+            self.backtrack_queue = []
+            self.backtrack_started = None
             return
         now = time.monotonic()
         if now - self.last_goal_time < self.goal_cooldown:
@@ -330,6 +388,13 @@ class InfrastructurePlanner(Node):
                 f'exploring within {self.exploration_radius:.1f}m of it'
             )
 
+        # Escaping takes priority over exploring: a frontier goal now would
+        # point the robot straight back at whatever it is wedged against.
+        if self.backtrack_queue:
+            self.backtrack_tick(robot, now)
+            return
+        self.record_trail(robot)
+
         if self.latest_map is None:
             self.publish_status('waiting for the occupancy map')
             return
@@ -339,7 +404,7 @@ class InfrastructurePlanner(Node):
         if frontier is None:
             self.publish_status('no frontier found')
             return
-        goal = self.make_frontier_goal(self.latest_map, frontier, robot)
+        goal = self.make_goal(frontier, robot, self.latest_map.header.frame_id)
         self.publish_goal(goal, 'map frontier')
 
     def robot_position(self):
@@ -368,6 +433,7 @@ class InfrastructurePlanner(Node):
         anchor = self.progress_anchor
         if anchor is None or math.hypot(robot[0] - anchor[0], robot[1] - anchor[1]) >= 0.5:
             self.progress_anchor = (robot[0], robot[1], now)
+            self.forget_strikes(robot)
             return
         if (
             self.frontier_xy is None
@@ -375,16 +441,130 @@ class InfrastructurePlanner(Node):
             or now - anchor[2] < self.stuck_sec
         ):
             return
+        if self.backtrack_queue:
+            # Already escaping; backtrack_timeout_sec decides when to stop.
+            return
         x, y = self.frontier_xy
         self.avoided.append((x, y, now + self.avoid_sec))
+        self.stuck_strikes += 1
+        self.last_strike_xy = (robot[0], robot[1])
         self.publish_status(
             f'no progress towards the frontier at x={x:.2f}, y={y:.2f} for '
-            f'{self.stuck_sec:.0f}s; avoiding it for {self.avoid_sec:.0f}s'
+            f'{self.stuck_sec:.0f}s; avoiding it for {self.avoid_sec:.0f}s '
+            f'(stuck {self.stuck_strikes}x here)'
         )
         # Drop the momentum that kept pointing at it.
         self.frontier_xy = None
         self.last_goal_xy = None
         self.progress_anchor = (robot[0], robot[1], now)
+        if (
+            self.backtrack_after_strikes > 0
+            and self.stuck_strikes >= self.backtrack_after_strikes
+        ):
+            self.begin_backtrack(robot, now)
+
+    def forget_strikes(self, robot):
+        """Clear the stuck count once the robot has walked clear of it.
+
+        Strikes have to accumulate in one place to mean anything: two dead
+        ends at opposite ends of the site are ordinary exploration, and the
+        escape should not fire on them.
+        """
+        if self.last_strike_xy is None:
+            return
+        away = math.hypot(
+            robot[0] - self.last_strike_xy[0],
+            robot[1] - self.last_strike_xy[1],
+        )
+        if away >= self.stuck_reset_distance:
+            self.stuck_strikes = 0
+            self.last_strike_xy = None
+
+    def record_trail(self, robot):
+        """Drop a breadcrumb where the robot is standing.
+
+        Only while exploring normally: during an escape the trail is being
+        consumed, and appending to it there would lay a path back into the
+        place it is walking away from.
+        """
+        point = (robot[0], robot[1])
+        if self.trail:
+            last = self.trail[-1]
+            if math.hypot(point[0] - last[0], point[1] - last[1]) < self.trail_spacing:
+                return
+        self.trail.append(point)
+
+    def begin_backtrack(self, robot, now):
+        """Queue the walk back down the trail, newest breadcrumb first."""
+        route = []
+        travelled = 0.0
+        previous = (robot[0], robot[1])
+        for index in range(len(self.trail) - 1, -1, -1):
+            point = self.trail[index]
+            step = math.hypot(point[0] - previous[0], point[1] - previous[1])
+            if step < self.backtrack_arrival:
+                # Already standing on this one; walking to it is a no-op.
+                continue
+            route.append(index)
+            travelled += step
+            previous = point
+            if travelled >= self.backtrack_distance:
+                break
+        if not route:
+            self.publish_status(
+                'stuck with no breadcrumbs to retrace; carrying on with the '
+                'frontier search'
+            )
+            return
+        self.backtrack_queue = route
+        self.backtrack_started = now
+        self.progress_anchor = (robot[0], robot[1], now)
+        self.publish_status(
+            f'stuck {self.stuck_strikes}x; retracing {len(route)} breadcrumb(s) '
+            f'({travelled:.1f}m) back to ground the robot has already walked'
+        )
+
+    def backtrack_tick(self, robot, now):
+        """Walk to the next breadcrumb back, or finish the escape."""
+        if (
+            self.backtrack_timeout > 0.0
+            and self.backtrack_started is not None
+            and now - self.backtrack_started >= self.backtrack_timeout
+        ):
+            self.end_backtrack(
+                robot,
+                now,
+                f'retrace gave up after {self.backtrack_timeout:.0f}s',
+            )
+            return
+        index = self.backtrack_queue[0]
+        point = self.trail[index]
+        if math.hypot(point[0] - robot[0], point[1] - robot[1]) <= self.backtrack_arrival:
+            # Standing on it. Everything recorded after this breadcrumb led
+            # into the trouble, so forget it: the next frontier is picked
+            # from here, and a later escape retraces this way instead.
+            while len(self.trail) > index + 1:
+                self.trail.pop()
+            self.backtrack_queue.pop(0)
+            if not self.backtrack_queue:
+                self.end_backtrack(robot, now, 'back at an earlier breadcrumb')
+                return
+            index = self.backtrack_queue[0]
+            point = self.trail[index]
+        self.publish_goal(self.make_goal(point, robot), 'retrace')
+
+    def end_backtrack(self, robot, now, reason):
+        self.backtrack_queue = []
+        self.backtrack_started = None
+        self.stuck_strikes = 0
+        self.last_strike_xy = None
+        # Nothing about the goal that led into the dead end should survive:
+        # heading persistence would otherwise aim the next pick straight back
+        # at it. The frontier itself stays on the avoid list until it expires.
+        self.frontier_xy = None
+        self.last_goal_xy = None
+        self.progress_anchor = (robot[0], robot[1], now)
+        self.publish_status(f'{reason}; picking a new frontier from here')
 
     def momentum(self, robot):
         """The direction the robot is travelling in, for heading_weight.
@@ -558,11 +738,11 @@ class InfrastructurePlanner(Node):
             )
         return best
 
-    def make_frontier_goal(self, grid, frontier, robot):
-        x, y = frontier
+    def make_goal(self, point, robot, frame=None):
+        x, y = point
         yaw = math.atan2(y - robot[1], x - robot[0])
         goal = PoseStamped()
-        goal.header.frame_id = grid.header.frame_id or self.target_frame
+        goal.header.frame_id = frame or self.target_frame
         goal.header.stamp = self.get_clock().now().to_msg()
         goal.pose.position.x = x
         goal.pose.position.y = y

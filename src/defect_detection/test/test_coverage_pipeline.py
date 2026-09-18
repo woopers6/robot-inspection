@@ -266,6 +266,98 @@ def test_planner_stops_exploring_when_the_mission_manager_says_so():
         rclpy.shutdown()
 
 
+def stuck_planner(node):
+    """A planner that has walked east and then stopped dead at x=4."""
+    node.stuck_sec = 10.0
+    node.backtrack_after_strikes = 2
+    node.backtrack_distance = 3.0
+    for x in (0.0, 1.0, 2.0, 3.0, 4.0):
+        node.record_trail((x, 0.0, 0.0))
+    node.frontier_xy = (6.0, 0.0)
+    node.progress_anchor = (4.0, 0.0, 0.0)
+    return (4.0, 0.0, 0.0)
+
+
+def test_planner_retraces_its_breadcrumbs_after_repeated_no_progress():
+    os.environ['ROS_LOG_DIR'] = '/tmp'
+    rclpy.init()
+    node = InfrastructurePlanner()
+    try:
+        robot = stuck_planner(node)
+
+        # First bout of no progress: drop the frontier and try another one.
+        node.check_progress(robot, 20.0)
+        assert node.stuck_strikes == 1
+        assert not node.backtrack_queue
+
+        # Still stuck a second time: walk back down the trail instead.
+        node.frontier_xy = (6.0, 1.0)
+        node.progress_anchor = (4.0, 0.0, 20.0)
+        node.check_progress(robot, 40.0)
+        assert node.stuck_strikes == 2
+        assert node.backtrack_queue
+        # Newest breadcrumb first, and only as far back as 3 m of trail.
+        assert [node.trail[i] for i in node.backtrack_queue] == [
+            (3.0, 0.0),
+            (2.0, 0.0),
+            (1.0, 0.0),
+        ]
+
+        # Arriving at a breadcrumb drops the stretch of trail beyond it: that
+        # is the ground that led into whatever the robot is stuck on.
+        node.backtrack_tick((3.0, 0.0, 0.0), 42.0)
+        assert list(node.trail) == [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)]
+
+        # Back at the last breadcrumb of the escape, exploration resumes.
+        node.backtrack_tick((2.0, 0.0, 0.0), 44.0)
+        node.backtrack_tick((1.0, 0.0, 0.0), 46.0)
+        assert not node.backtrack_queue
+        assert node.stuck_strikes == 0
+        assert node.frontier_xy is None
+        # The frontier it could not reach stays out of bounds for a while.
+        assert any(abs(a[0] - 6.0) < 1e-6 for a in node.avoided)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_planner_gives_up_retracing_when_the_way_back_is_blocked_too():
+    os.environ['ROS_LOG_DIR'] = '/tmp'
+    rclpy.init()
+    node = InfrastructurePlanner()
+    try:
+        robot = stuck_planner(node)
+        node.backtrack_timeout = 40.0
+        node.begin_backtrack(robot, 0.0)
+        assert node.backtrack_queue
+
+        # Never got anywhere near the breadcrumb it was walking to.
+        node.backtrack_tick(robot, 41.0)
+        assert not node.backtrack_queue
+        assert node.stuck_strikes == 0
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_planner_forgets_stuck_strikes_once_it_walks_clear():
+    os.environ['ROS_LOG_DIR'] = '/tmp'
+    rclpy.init()
+    node = InfrastructurePlanner()
+    try:
+        robot = stuck_planner(node)
+        node.check_progress(robot, 20.0)
+        assert node.stuck_strikes == 1
+
+        # A dead end left behind is not evidence about the next one.
+        node.check_progress((4.0 + node.stuck_reset_distance, 0.0, 0.0), 25.0)
+        assert node.stuck_strikes == 0
+        assert node.last_strike_xy is None
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
 # ---- short-range (onboard depth) frontier selection ---------------------
 
 
