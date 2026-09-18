@@ -1,6 +1,7 @@
 """Score a run against ground truth the simulator knows exactly.
 
 Two numbers carry the weight:
+test
 
 ``coverage`` -- of the ground a robot could really stand on inside the
 exploration radius, how much did the map end up calling FREE. This is what
